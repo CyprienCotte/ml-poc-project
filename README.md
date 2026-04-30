@@ -1,236 +1,107 @@
-# ML Project Template
+# Font Similarity POC
 
-This repository is the base template that each student will fork and adapt for the final machine learning proof-of-concept project.
+Outil basé sur du **Deep Learning** et des méthodes mathématiques (PCA) qui, à partir d'un glyphe pixélisé, détermine si ce glyphe **provient d'une police connue** de la base, et si oui, retourne la **distribution de probabilités** sur les polices de référence (top-k des polices les plus proches).
 
-The template already defines the project structure and the main execution workflow. Your job as a student is to plug your own dataset loading logic, trained models, evaluation metrics, and Streamlit presentation into the fixed contracts described below.
+Projet de cours noté — Albert School, BA-MS 2526, *Machine Learning — Achieving POC*.
 
-## Repository Structure
+---
 
-- `data/`: raw and processed data files
-- `logs/`: log files generated during execution
-- `models/`: trained machine learning models saved to disk
-- `notebooks/`: Jupyter notebooks for analysis and experimentation
-- `plots/`: generated visualizations
-- `results/`: evaluation outputs, including model comparison tables
-- `scripts/`: executable project scripts
-- `scripts/main.py`: main entry point for evaluating models and launching the app
-- `src/`: project source code
-- `src/config.py`: project paths, model registry, and Streamlit configuration
-- `src/data.py`: student-implemented dataset loading function
-- `src/metrics.py`: student-implemented metric computation function
-- `src/app.py`: fixed Streamlit entry point that students must customize
-- `tests/`: optional tests
-- `.env`: environment variables if your project needs them
+## 1. Objectif
 
-## Expected Workflow
+Étant donné une **image 50×50 d'un caractère** (a–z ou A–Z) :
 
-When you run:
+1. **Décider** si le glyphe vient d'une police de la base (« Connu ») ou d'une police inconnue (« Inconnu ») — c'est de la **détection out-of-distribution (OOD)**.
+2. **Si connu** : retourner le **top-k** des polices les plus probables avec une probabilité associée (softmax sur similarités cosinus).
 
-```bash
-python scripts/main.py
+L'application Streamlit accepte un fichier `.ttf` / `.otf` ou un glyphe à la volée et présente la décision + le top-k + une visualisation 2D (PCA).
+
+## 2. Pipeline ML
+
+```
+.ttf / .otf
+   ↓ rendu d'images 50×50 niveaux de gris (52 glyphes a–z + A–Z)
+images de glyphes
+   ↓ CNN (LeNet-like)
+embedding par glyphe
+   ↓ similarité cosinus avec embeddings de la base
+vecteur de similarités sur les N polices in-D
+   ↓
+   ├── max(sim) > seuil ? ── OUI ──→ "Connu" + softmax(τ × sim) → top-k
+   └─────────────────────── NON ──→ "Inconnu"
 ```
 
-the template will do the following:
+**PCA** intervient à deux endroits :
 
-1. read the list of trained models from `src/config.py`,
-2. call your dataset loading function from `src/data.py`,
-3. load each serialized model from `models/`,
-4. run predictions on the test split,
-5. call your metric computation function from `src/metrics.py`,
-6. save the results to `results/model_metrics.csv`,
-7. print the metrics in the terminal,
-8. launch the Streamlit app on `localhost`.
+- (optionnel) réduction de dimension de l'embedding avant la similarité,
+- visualisation 2D dans Streamlit (nuage des polices in-D + glyphe query).
 
-## What You Must Update
+## 3. Architectures
 
-### 1. Register your trained models in `src/config.py`
+| Modèle | Type | Rôle |
+| --- | --- | --- |
+| **LeNet-like** | Petit CNN custom (~2 conv + 2 FC) | Modèle principal, entraîné from scratch |
+| **ResNet pré-entraîné** | CNN ImageNet | Baseline, extraction de features sans ré-entraînement |
+| **VGG16 pré-entraîné** | CNN ImageNet | Baseline, extraction de features sans ré-entraînement |
 
-Replace the example `MODELS` dictionary with your own trained models.
+Les trois modèles sont enregistrés dans [src/config.py](src/config.py) (`MODELS`) et comparés via le même `compute_metrics`.
 
-Each entry must define at least:
+## 4. Protocole train/test
 
-- `name`
-- `description`
-- `path`
+- **Split au niveau police** : sur les 24 polices, ~18 sont in-distribution (in-D), ~6 sont out-of-distribution (OOD).
+- **Polices in-D** : utilisées pour entraîner le CNN ET pour constituer la base de référence.
+- **Polices OOD** : jamais vues, simulent les "polices inconnues" au test.
+- **Test set** : glyphes des 18 polices in-D (devraient être classés "Connu" + bonne police) **et** glyphes des 6 polices OOD (devraient être classés "Inconnu").
 
-Example:
+## 5. Métriques
 
-```python
-MODELS = {
-    "log_reg": {
-        "name": "Logistic Regression",
-        "description": "Baseline classifier with standardized features.",
-        "path": MODELS_DIR / "log_reg.joblib",
-    },
-    "rf": {
-        "name": "Random Forest",
-        "description": "Tree ensemble tuned on the validation split.",
-        "path": MODELS_DIR / "random_forest.pkl",
-    },
-}
-```
+| Métrique | Calculée sur | Sens |
+| --- | --- | --- |
+| `auroc_ood` | tout le test set | Qualité de la détection in-D vs OOD, indépendante du seuil |
+| `top1_accuracy_inD` | glyphes in-D | Police prédite = police réelle |
+| `top3_accuracy_inD` | glyphes in-D | Police réelle dans le top-3 |
+| `unknown_recall` | glyphes OOD | Taux de glyphes OOD correctement classés "Inconnu" (au seuil par défaut) |
 
-Supported model formats are:
+Le **seuil OOD** est exposé via un slider dans Streamlit pour ajustement à la volée.
 
-- `.joblib`
-- `.pkl`
-- `.pickle`
+## 6. Architecture du repo (template)
 
-Each saved object must expose a `.predict(X)` method.
+| Chemin | Rôle |
+| --- | --- |
+| [data/](data/) | `raw/` (24 polices brutes) + `processed/` (images 50×50 générées) |
+| [models/](models/) | Modèles entraînés sérialisés (`.joblib` / `.pkl` / `.pickle`) |
+| [notebooks/](notebooks/) | Exploration et expérimentation |
+| [plots/](plots/) | Visualisations générées |
+| [results/](results/) | `model_metrics.csv` |
+| [scripts/main.py](scripts/main.py) | Orchestrateur fixe : data → models → metrics → CSV → Streamlit |
+| [src/config.py](src/config.py) | Chemins, registre `MODELS`, config Streamlit |
+| [src/data.py](src/data.py) | À implémenter : `load_dataset_split() -> (X_train, X_test, y_train, y_test)` |
+| [src/metrics.py](src/metrics.py) | À implémenter : `compute_metrics(y_true, y_pred) -> dict[str, float]` |
+| [src/app.py](src/app.py) | À customiser : `build_app() -> None` (Streamlit) |
 
-### 2. Implement the dataset loading function in `src/data.py`
+**Contraintes** : signatures fixes pour `data.py`, `metrics.py`, `app.py` ; chaque modèle dans `MODELS` doit exposer `.predict(X)`.
 
-The file already exists and must keep this function name and signature:
+## 7. Plan d'action (5 étapes)
 
-```python
-def load_dataset_split() -> tuple[Any, Any, Any, Any]:
-```
+- [x] **Étape 1** — Mettre à jour ce README avec le plan + lignes directrices
+- [ ] **Étape 2** — Coder la génération des images pixélisées 50×50 → `data/processed/`
+- [ ] **Étape 3** — Coder le modèle (LeNet-like, entraînement, sauvegarde)
+- [ ] **Étape 4** — Compléter [src/data.py](src/data.py), [src/metrics.py](src/metrics.py), [src/results.py](src/results.py), [src/config.py](src/config.py)
+- [ ] **Étape 5** — Coder l'application Streamlit dans [src/app.py](src/app.py)
 
-It must return:
+## 8. Lignes directrices
 
-```python
-(X_train, X_test, y_train, y_test)
-```
+- **Format des images** : 50×50, niveaux de gris (1 canal).
+- **Caractères** : a–z + A–Z = 52 glyphes par police.
+- **Modèles** : LeNet-like principal + ResNet/VGG pré-entraînés en baseline.
+- **Score de ressemblance** : softmax sur similarités cosinus pour le top-k ; similarité max brute pour la décision OOD.
+- **Seuil OOD** : exposé en slider Streamlit.
+- **Bonnes pratiques Git** : commits atomiques, messages clairs, structure standard du template respectée.
 
-Constraints:
-
-- `X_train` and `X_test` must be in a format accepted by every model in `MODELS`
-- `y_train` and `y_test` must contain the matching targets
-- `X_test` and `y_test` will be used by `scripts/main.py` for evaluation
-- Typical return types are `pandas.DataFrame`, `pandas.Series`, and/or `numpy.ndarray`
-
-Minimal example:
-
-```python
-import pandas as pd
-from sklearn.model_selection import train_test_split
-
-from config import DATA_DIR
-
-
-def load_dataset_split():
-    df = pd.read_csv(DATA_DIR / "processed_dataset.csv")
-    X = df.drop(columns=["target"])
-    y = df["target"]
-    return train_test_split(X, y, test_size=0.2, random_state=42)
-```
-
-### 3. Implement the metric computation function in `src/metrics.py`
-
-The file already exists and must keep this function name and signature:
-
-```python
-def compute_metrics(y_true: Any, y_pred: Any) -> dict[str, float]:
-```
-
-It must return a dictionary mapping metric names to numeric values.
-
-Example:
-
-```python
-from sklearn.metrics import accuracy_score, f1_score
-
-
-def compute_metrics(y_true, y_pred):
-    return {
-        "accuracy": accuracy_score(y_true, y_pred),
-        "f1": f1_score(y_true, y_pred, average="weighted"),
-    }
-```
-
-Constraints:
-
-- Use the same metric names for all evaluated models
-- Every metric value must be numeric and convertible to `float`
-- The returned dictionary is written directly to `results/model_metrics.csv`
-
-### 4. Customize the Streamlit application in `src/app.py`
-
-The file `src/app.py` is the fixed Streamlit entry point used by `scripts/main.py`.
-
-Keep this function name:
-
-```python
-def build_app() -> None:
-```
-
-You should update the placeholder app to present:
-
-- the business objective,
-- the dataset and key insights,
-- your visualizations,
-- model comparison results,
-- any prediction demo or interactive workflow relevant to your project.
-
-The template app already tries to display `results/model_metrics.csv` if it exists.
-
-## Recommended Student Workflow
-
-1. Fork this repository.
-2. Create and activate your virtual environment.
-3. Install dependencies:
+## 9. Lancement
 
 ```bash
 pip install -r requirements.txt
-```
-
-The template also reads `project-repo/.env` with `python-dotenv`. By default it contains:
-
-```text
-PYTHONPATH=./src
-```
-
-This is used when `scripts/main.py` launches Streamlit so modules inside `src/` resolve as top-level imports such as `from config import ...` or `from app import build_app`.
-
-4. Add your data files to `data/`.
-5. Train and save your models into `models/`.
-6. Update `src/config.py`.
-7. Implement `src/data.py`.
-8. Implement `src/metrics.py`.
-9. Customize `src/app.py`.
-10. Run the full project:
-
-```bash
 python scripts/main.py
 ```
 
-## Output Produced by the Template
-
-After a successful run, you should have:
-
-- printed metrics in the terminal,
-- a CSV file at `results/model_metrics.csv`,
-- a Streamlit app running locally, by default at:
-
-```text
-http://localhost:8501
-```
-
-## Common Errors
-
-### `NotImplementedError` from `data`
-
-You have not implemented `load_dataset_split()` yet.
-
-### `NotImplementedError` from `metrics`
-
-You have not implemented `compute_metrics()` yet.
-
-### `FileNotFoundError` for a model path
-
-One of the model files declared in `src/config.py` does not exist in `models/`.
-
-### Model has no `predict` method
-
-The object loaded from disk is not a trained model compatible with the template evaluation flow.
-
-### Streamlit starts but shows only the placeholder page
-
-You still need to customize `src/app.py` with your project content.
-
-## Notes
-
-- Keep `scripts/main.py` as the main orchestration entry point.
-- Keep the function names and signatures in `src/data.py`, `src/metrics.py`, and `src/app.py` unchanged.
-- Save your trained models before running the template.
-- Use the same evaluation logic for all registered models so the comparison remains fair.
+Lance l'évaluation puis l'app Streamlit sur `http://localhost:8501`.
