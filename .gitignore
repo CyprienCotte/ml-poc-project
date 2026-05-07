@@ -317,3 +317,10 @@ http-client.private.env.json
 
 # Exclude logs directory
 logs/*
+
+# Generated processed dataset (reproducible via scripts/build_dataset.py)
+data/processed/
+
+# Personal-use-only fonts (license disallows redistribution)
+data/raw/Valentine Heart PERSONAL USE ONLY!.ttf
+data/raw/Valentine Rose PERSONAL USE ONLY!.ttf

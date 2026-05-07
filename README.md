@@ -47,10 +47,11 @@ Les trois modèles sont enregistrés dans [src/config.py](src/config.py) (`MODEL
 
 ## 4. Protocole train/test
 
-- **Split au niveau police** : sur les 24 polices, ~18 sont in-distribution (in-D), ~6 sont out-of-distribution (OOD).
+- **Split au niveau police** : sur les **22 polices retenues** (voir §10), **16 sont in-distribution (in-D)**, **6 sont out-of-distribution (OOD)** (seed=42, ratio OOD=0.25).
 - **Polices in-D** : utilisées pour entraîner le CNN ET pour constituer la base de référence.
 - **Polices OOD** : jamais vues, simulent les "polices inconnues" au test.
-- **Test set** : glyphes des 18 polices in-D (devraient être classés "Connu" + bonne police) **et** glyphes des 6 polices OOD (devraient être classés "Inconnu").
+- **Test set** : glyphes des polices in-D (devraient être classés "Connu" + bonne police) **et** glyphes des polices OOD (devraient être classés "Inconnu").
+- **Reproductibilité** : split déterministe via `random_state=42`, persisté dans `data/processed/split.json`.
 
 ## 5. Métriques
 
@@ -67,7 +68,7 @@ Le **seuil OOD** est exposé via un slider dans Streamlit pour ajustement à la 
 
 | Chemin | Rôle |
 | --- | --- |
-| [data/](data/) | `raw/` (24 polices brutes) + `processed/` (images 50×50 générées) |
+| [data/](data/) | `raw/` (polices brutes versionnées) + `processed/` (images 50×50 générées, ignoré par git) |
 | [models/](models/) | Modèles entraînés sérialisés (`.joblib` / `.pkl` / `.pickle`) |
 | [notebooks/](notebooks/) | Exploration et expérimentation |
 | [plots/](plots/) | Visualisations générées |
@@ -101,7 +102,19 @@ Le **seuil OOD** est exposé via un slider dans Streamlit pour ajustement à la 
 
 ```bash
 pip install -r requirements.txt
-python scripts/main.py
+python scripts/build_dataset.py   # genere data/processed/ a partir de data/raw/
+python scripts/main.py            # evalue les modeles + lance Streamlit
 ```
 
-Lance l'évaluation puis l'app Streamlit sur `http://localhost:8501`.
+L'app Streamlit est servie sur `http://localhost:8501`.
+
+## 10. Note de reproductibilité — polices exclues
+
+Deux fichiers présents à l'origine ont été **exclus du repo** car leur licence interdit la redistribution publique :
+
+- `Valentine Heart PERSONAL USE ONLY!.ttf`
+- `Valentine Rose PERSONAL USE ONLY!.ttf`
+
+Ces fichiers sont listés dans [.gitignore](.gitignore) **et** explicitement filtrés par [scripts/build_dataset.py](scripts/build_dataset.py) (constante `EXCLUDED_FONTS`). Résultat : que tu aies 22 ou 24 polices sur ton disque, le pipeline tourne toujours sur les **22 polices versionnées** et produit le même split → reproductibilité garantie.
+
+Si tu veux les ajouter localement à titre personnel, télécharge-les sur le site de l'auteur d'origine et place-les dans `data/raw/`. Elles seront ignorées par le pipeline et par git.
