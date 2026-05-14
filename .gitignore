@@ -324,3 +324,6 @@ data/processed/
 # Personal-use-only fonts (license disallows redistribution)
 data/raw/Valentine Heart PERSONAL USE ONLY!.ttf
 data/raw/Valentine Rose PERSONAL USE ONLY!.ttf
+
+# Personal experimentation notebooks (not part of the deliverable)
+Notebooks/

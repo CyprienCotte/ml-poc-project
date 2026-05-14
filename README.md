@@ -35,15 +35,15 @@ vecteur de similarités sur les N polices in-D
 - (optionnel) réduction de dimension de l'embedding avant la similarité,
 - visualisation 2D dans Streamlit (nuage des polices in-D + glyphe query).
 
-## 3. Architectures
+## 3. Architecture
 
 | Modèle | Type | Rôle |
 | --- | --- | --- |
-| **LeNet-like** | Petit CNN custom (~2 conv + 2 FC) | Modèle principal, entraîné from scratch |
-| **ResNet pré-entraîné** | CNN ImageNet | Baseline, extraction de features sans ré-entraînement |
-| **VGG16 pré-entraîné** | CNN ImageNet | Baseline, extraction de features sans ré-entraînement |
+| **ResNet18 fine-tuné** | CNN pré-entraîné ImageNet, fine-tuné sur les glyphes (gel conv1+layer1+layer2, fine-tune layer3+layer4+FC) | Modèle unique pour cette POC |
 
-Les trois modèles sont enregistrés dans [src/config.py](src/config.py) (`MODELS`) et comparés via le même `compute_metrics`.
+**Stratégie** : transfer learning. Tâche d'entraînement = classification des 16 polices in-D ; on extrait l'embedding avant le softmax pour la similarity learning (approche type FaceNet). Inputs adaptés : `50×50×1 → 224×224×3` (upscale + duplication channel) pour rester compatible avec les poids ImageNet.
+
+Le modèle est enregistré dans [src/config.py](src/config.py) (`MODELS`) et évalué via `compute_metrics`.
 
 ## 4. Protocole train/test
 
@@ -93,7 +93,7 @@ Le **seuil OOD** est exposé via un slider dans Streamlit pour ajustement à la 
 
 - **Format des images** : 50×50, niveaux de gris (1 canal).
 - **Caractères** : a–z + A–Z = 52 glyphes par police.
-- **Modèles** : LeNet-like principal + ResNet/VGG pré-entraînés en baseline.
+- **Modèle** : ResNet18 pré-entraîné ImageNet, fine-tuné par transfer learning sur les 16 polices in-D.
 - **Score de ressemblance** : softmax sur similarités cosinus pour le top-k ; similarité max brute pour la décision OOD.
 - **Seuil OOD** : exposé en slider Streamlit.
 - **Bonnes pratiques Git** : commits atomiques, messages clairs, structure standard du template respectée.

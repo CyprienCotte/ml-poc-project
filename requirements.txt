@@ -18,3 +18,5 @@ streamlit
 xgboost
 freetype-py
 Pillow
+torch
+torchvision
