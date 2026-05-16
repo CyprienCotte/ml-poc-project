@@ -7,14 +7,22 @@ Architecture :
 - fc remplacee par Linear(512, num_classes) pour classification des polices in-D
 
 L'embedding utilise pour la similarity = sortie de avgpool (512 dim, avant fc).
+
+Le wrapper FontSimilarityClassifier expose .predict(X) compatible avec le
+contrat du template. X peut etre :
+- un torch.Tensor (N, 3, 224, 224) -> batch unique (usage Streamlit en live)
+- un torch.utils.data.Dataset -> iteration interne via DataLoader (usage main.py)
 """
 
 from __future__ import annotations
+
+from typing import Union
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.data import DataLoader, Dataset
 from torchvision import models
 
 
@@ -49,10 +57,9 @@ def extract_embedding(model: nn.Module, x: torch.Tensor) -> torch.Tensor:
 class FontSimilarityClassifier:
     """Wrapper picklable exposant .predict(X) pour le contrat du template.
 
-    .predict(X) accepte des images (tensor (N, 3, 224, 224) deja normalisees)
-    et retourne un dict :
+    .predict(X) accepte un torch.Tensor batche OU un Dataset PyTorch et retourne :
     - "predicted_label" : ndarray (N,) indice de police ou -1 pour Inconnu
-    - "max_similarity" : ndarray (N,) similarite max brute (pour AUROC)
+    - "max_similarity"  : ndarray (N,) similarite max brute (pour AUROC)
     - "softmax_distribution" : ndarray (N, N_inD) distribution sur les polices ref
     """
 
@@ -70,28 +77,39 @@ class FontSimilarityClassifier:
         self.threshold = threshold
         self.temperature = temperature
 
-    def predict(self, X: torch.Tensor) -> dict[str, np.ndarray]:
-        """Inference complete sur un batch d'images.
+    def predict(
+        self, X: Union[torch.Tensor, Dataset], batch_size: int = 32
+    ) -> dict[str, np.ndarray]:
+        """Inference sur un tensor batche ou un Dataset PyTorch."""
+        if isinstance(X, torch.Tensor):
+            embeddings = self._extract_normalized_embeddings(X)
+        elif isinstance(X, Dataset):
+            loader = DataLoader(X, batch_size=batch_size, shuffle=False)
+            all_emb = []
+            for x, _ in loader:
+                all_emb.append(self._extract_normalized_embeddings(x))
+            embeddings = np.concatenate(all_emb, axis=0)
+        else:
+            raise TypeError(
+                f"X must be a torch.Tensor or a torch.utils.data.Dataset, "
+                f"got {type(X).__name__}"
+            )
 
-        Args:
-            X: tenseur (N, 3, 224, 224) deja normalise (sortie GlyphDataset).
+        return self._scores_from_embeddings(embeddings)
 
-        Returns:
-            dict avec predicted_label, max_similarity, softmax_distribution.
-        """
+    def _extract_normalized_embeddings(self, x: torch.Tensor) -> np.ndarray:
         device = next(self.resnet.parameters()).device
-
         with torch.no_grad():
-            embeddings = extract_embedding(self.resnet, X.to(device))
-            embeddings = F.normalize(embeddings, p=2, dim=1).cpu().numpy()
+            emb = extract_embedding(self.resnet, x.to(device))
+            emb = F.normalize(emb, p=2, dim=1).cpu().numpy()
+        return emb
 
+    def _scores_from_embeddings(self, embeddings: np.ndarray) -> dict[str, np.ndarray]:
         ref = self.reference_embeddings  # deja L2-normalise
         sim = embeddings @ ref.T  # (N, N_inD)
 
         max_sim = sim.max(axis=1)
         argmax = sim.argmax(axis=1)
-
-        # Decision OOD via seuil sur la similarite max brute
         predicted_label = np.where(max_sim >= self.threshold, argmax, -1)
 
         # Softmax temperature pour le top-k, avec stabilite numerique

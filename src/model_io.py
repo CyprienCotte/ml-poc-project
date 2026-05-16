@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import pickle
+import sys
 from pathlib import Path
 from typing import Any
+
+# Garantit que src/ est dans sys.path pour que joblib.load() puisse resoudre
+# les classes definies dans src/model.py (FontSimilarityClassifier, etc.)
+_SRC_DIR = Path(__file__).resolve().parent
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
 
 
 def load_model(model_path: Path) -> Any:

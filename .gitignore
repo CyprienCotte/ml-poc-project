@@ -327,3 +327,6 @@ data/raw/Valentine Rose PERSONAL USE ONLY!.ttf
 
 # Personal experimentation notebooks (not part of the deliverable)
 Notebooks/
+
+# Generated evaluation results (reproducible via scripts/main.py)
+results/*.csv

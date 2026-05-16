@@ -30,12 +30,15 @@ MODEL_METRICS_FILE = RESULTS_DIR / "model_metrics.csv"
 STREAMLIT_HOST = "localhost"
 STREAMLIT_PORT = 8501
 
-# Students must replace this example with their trained models.
-# Each entry must point to a serialized model saved as `.joblib`, `.pkl`, or `.pickle`.
 MODELS = {
-    "model_a": {
-        "name": "Model A",
-        "description": "A simple baseline model.",
-        "path": MODELS_DIR / "model_a.pkl",
+    "resnet18_finetuned": {
+        "name": "ResNet18 fine-tuned",
+        "description": (
+            "ResNet18 pre-entraine ImageNet, fine-tune sur les 16 polices in-D "
+            "(gel conv1+bn1+layer1+layer2, fine-tune layer3+layer4+fc). "
+            "Embedding 512-dim + cosine similarity + softmax temperature pour top-k. "
+            "Seuil de similarite max pour la decision OOD (connu/inconnu)."
+        ),
+        "path": MODELS_DIR / "font_similarity_resnet18.joblib",
     },
 }
