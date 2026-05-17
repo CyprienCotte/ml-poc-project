@@ -36,9 +36,19 @@ MODELS = {
         "description": (
             "ResNet18 pre-entraine ImageNet, fine-tune sur les 16 polices in-D "
             "(gel conv1+bn1+layer1+layer2, fine-tune layer3+layer4+fc). "
-            "Embedding 512-dim + cosine similarity + softmax temperature pour top-k. "
-            "Seuil de similarite max pour la decision OOD (connu/inconnu)."
+            "Embedding 512-dim -> PCA 64 -> cosine similarity + softmax. "
+            "Data augmentation au training, seuil OOD calibre via Youden's J."
         ),
         "path": MODELS_DIR / "font_similarity_resnet18.joblib",
+    },
+    "resnet18_baseline": {
+        "name": "ResNet18 baseline (no fine-tune)",
+        "description": (
+            "ResNet18 pre-entraine ImageNet utilise tel quel pour extraction de "
+            "features. Meme pipeline d'inference que le fine-tuned (PCA 64 + cosine "
+            "sim + Youden) mais aucun entrainement sur les polices. Sert de baseline "
+            "pour mesurer l'apport du fine-tuning."
+        ),
+        "path": MODELS_DIR / "baseline_resnet18.joblib",
     },
 }
