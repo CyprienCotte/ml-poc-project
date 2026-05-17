@@ -4,6 +4,7 @@ Lit data/processed/manifest.csv et applique les transformations :
 - Upscale 50x50 -> 224x224 (interpolation bilineaire)
 - Duplication channel 1 -> 3 (pour ResNet pre-entraine)
 - Normalization avec mean/std ImageNet
+- (optionnel) Data augmentation conservatrice pour le training
 
 Mode in_d : retourne (image, font_label_int) pour l'entrainement classification.
 Mode all : retourne (image, font_label_int_ou_-1) pour l'evaluation OOD.
@@ -30,11 +31,32 @@ INPUT_SIZE = 224
 OOD_LABEL = -1
 
 
-def build_transform() -> transforms.Compose:
-    """Pipeline 50x50 grayscale -> 224x224x3 normalise ImageNet."""
+def build_eval_transform() -> transforms.Compose:
+    """Pipeline 50x50 grayscale -> 224x224x3 normalise ImageNet (sans augmentation)."""
     return transforms.Compose([
         transforms.Grayscale(num_output_channels=3),
         transforms.Resize((INPUT_SIZE, INPUT_SIZE)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+    ])
+
+
+def build_train_transform() -> transforms.Compose:
+    """Pipeline + data augmentation conservatrice (pas de rotation ni flip)."""
+    return transforms.Compose([
+        transforms.Grayscale(num_output_channels=3),
+        transforms.Resize((INPUT_SIZE, INPUT_SIZE)),
+        transforms.RandomAffine(
+            degrees=0,
+            translate=(0.05, 0.05),
+            scale=(0.95, 1.05),
+            fill=0,
+        ),
+        transforms.ColorJitter(brightness=0.2),
+        transforms.RandomApply(
+            [transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 1.0))],
+            p=0.3,
+        ),
         transforms.ToTensor(),
         transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
     ])
@@ -45,17 +67,17 @@ class GlyphDataset(Dataset):
         self,
         partition: Literal["in_d", "ood", "all"] = "in_d",
         manifest_path: Path = MANIFEST_PATH,
+        augment: bool = False,
     ) -> None:
         df = pd.read_csv(manifest_path)
         if partition != "all":
             df = df[df["partition"] == partition].reset_index(drop=True)
 
         self.df = df
-        self.transform = build_transform()
+        self.transform = build_train_transform() if augment else build_eval_transform()
 
-        # Encodage stable des polices in-D : ordre alphabetique sur font_slug.
-        # On lit toujours le manifest complet pour avoir le mapping label,
-        # meme si le dataset courant ne contient que la partition OOD.
+        # Mapping label stable : on lit toujours le manifest complet pour avoir
+        # le mapping label, meme si le dataset courant ne contient que la partition OOD.
         full_df = pd.read_csv(manifest_path)
         in_d_slugs = sorted(full_df.loc[full_df["partition"] == "in_d", "font_slug"].unique())
         self.label_to_idx = {slug: i for i, slug in enumerate(in_d_slugs)}
