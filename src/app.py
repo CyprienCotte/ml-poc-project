@@ -27,7 +27,7 @@ if str(_SRC_DIR) not in sys.path:
 
 from config import MODEL_METRICS_FILE, MODELS, PROJECT_ROOT  # noqa: E402
 from dataset import GlyphDataset, build_eval_transform  # noqa: E402
-from glyph_renderer import CHARS, render_glyph  # noqa: E402
+from glyph_renderer import CHARS, char_filename, render_glyph  # noqa: E402
 from model import extract_embedding  # noqa: E402
 from model_io import load_model  # noqa: E402
 
@@ -548,15 +548,85 @@ def render_demo(model_key: str, threshold: float) -> None:
         )
         st.plotly_chart(fig_top, width="stretch")
 
-    with st.expander("Apercu des glyphes rendus"):
-        preview_chars = ["a", "e", "g", "n", "A", "M", "R", "S"]
-        preview = [(c, images[chars_ok.index(c)]) for c in preview_chars if c in chars_ok]
-        cols = st.columns(len(preview))
-        for col, (c, img) in zip(cols, preview):
-            col.image(Image.fromarray(img), caption=c, width=80)
+    # Comparaison cote a cote : police uploadee vs top-3
+    top_labels_ordered = [labels[int(i)] for i in top3_idx]
+    render_glyph_comparison(images, chars_ok, top_labels_ordered, uploaded.name)
+
+    with st.expander("Voir tous les glyphes rendus de la police uploadee"):
+        n_cols = 8
+        rows = [chars_ok[i : i + n_cols] for i in range(0, len(chars_ok), n_cols)]
+        for row_chars in rows:
+            cols = st.columns(n_cols)
+            for col, c in zip(cols, row_chars):
+                col.image(Image.fromarray(images[chars_ok.index(c)]), caption=c, width=60)
 
     st.session_state["uploaded_embeddings"] = classifier.extract_embeddings(batch)
     st.session_state["uploaded_font_name"] = uploaded.name
+
+
+def render_glyph_comparison(
+    uploaded_images: list[np.ndarray],
+    chars_ok: list[str],
+    top_labels: list[str],
+    uploaded_font_name: str,
+) -> None:
+    """Tableau de comparaison : police uploadee vs top-3 polices, sur 6 caracteres iconiques."""
+    iconic_chars = ["a", "e", "g", "A", "M", "R"]
+    chars_to_show = [c for c in iconic_chars if c in chars_ok]
+    if not chars_to_show or not top_labels:
+        return
+
+    st.markdown("#### Comparaison cote a cote avec le top-3")
+    st.caption(
+        f"Glyphes de **{uploaded_font_name}** compares aux memes caracteres dans les 3 polices "
+        "les plus ressemblantes. C'est ici qu'on voit visuellement si le modele a vu juste."
+    )
+
+    col_widths = [0.4] + [1] * (1 + len(top_labels))
+
+    # Ligne d'en-tete : noms de polices
+    header_cols = st.columns(col_widths)
+    header_cols[0].markdown(" ")
+    header_cols[1].markdown(
+        f"<div style='text-align:center;font-weight:700;color:{PRIMARY};"
+        f"background:rgba(255,255,255,0.95);border-radius:8px;padding:0.5rem 0.25rem;"
+        f"box-shadow:0 2px 8px rgba(249,115,22,0.2)'>"
+        f"Votre police</div>",
+        unsafe_allow_html=True,
+    )
+    for i, label in enumerate(top_labels):
+        rank_color = [PRIMARY, "#FB923C", "#FDBA74"][i] if i < 3 else TEXT_MUTED
+        header_cols[i + 2].markdown(
+            f"<div style='text-align:center;font-weight:600;color:{TEXT_DARK};"
+            f"background:rgba(255,255,255,0.95);border-radius:8px;padding:0.5rem 0.25rem;"
+            f"border-left:3px solid {rank_color};box-shadow:0 2px 8px rgba(0,0,0,0.05)'>"
+            f"#{i+1} {label}</div>",
+            unsafe_allow_html=True,
+        )
+
+    # Une ligne par caractere
+    for char in chars_to_show:
+        cols = st.columns(col_widths)
+        cols[0].markdown(
+            f"<div style='text-align:center;font-size:1.8rem;font-weight:800;"
+            f"color:#FFFFFF;text-shadow:0 2px 4px rgba(0,0,0,0.25);padding-top:1.2rem'>"
+            f"{char}</div>",
+            unsafe_allow_html=True,
+        )
+
+        idx = chars_ok.index(char)
+        cols[1].image(Image.fromarray(uploaded_images[idx]), width="stretch")
+
+        for i, font_slug in enumerate(top_labels):
+            filename = char_filename(char)
+            ref_path = PROJECT_ROOT / "data" / "processed" / font_slug / filename
+            if ref_path.exists():
+                cols[i + 2].image(Image.open(ref_path), width="stretch")
+            else:
+                cols[i + 2].markdown(
+                    "<div style='text-align:center;color:#999;padding-top:1.5rem'>—</div>",
+                    unsafe_allow_html=True,
+                )
 
 
 def render_pca_viz(model_key: str) -> None:
