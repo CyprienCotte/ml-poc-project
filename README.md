@@ -87,7 +87,7 @@ Le **seuil OOD** est exposé via un slider dans Streamlit pour ajustement à la 
 - [x] **Étape 2** — Coder la génération des images pixélisées 50×50 → `data/processed/`
 - [x] **Étape 3** — Coder le modèle (ResNet18 fine-tuné, entraînement, sauvegarde)
 - [x] **Étape 4** — Compléter [src/data.py](src/data.py), [src/metrics.py](src/metrics.py), [src/config.py](src/config.py)
-- [ ] **Étape 5** — Coder l'application Streamlit dans [src/app.py](src/app.py)
+- [x] **Étape 5** — Coder l'application Streamlit dans [src/app.py](src/app.py)
 
 ## 8. Lignes directrices
 
