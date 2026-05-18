@@ -58,6 +58,102 @@ def inject_custom_css() -> None:
     st.markdown(
         f"""
         <style>
+        /* ----- Smooth scrolling & transitions globales ----- */
+        html {{ scroll-behavior: smooth; }}
+
+        /* ----- Tab panels : fade-in a chaque switch ----- */
+        [data-baseweb="tab-panel"] {{
+            animation: fadeIn 0.45s ease-out;
+        }}
+        @keyframes fadeIn {{
+            from {{ opacity: 0; transform: translateY(10px); }}
+            to   {{ opacity: 1; transform: translateY(0); }}
+        }}
+
+        /* ----- Cards animees a l'apparition ----- */
+        .step-card, .pipeline-step,
+        .decision-known, .decision-unknown {{
+            animation: fadeInUp 0.55s ease-out backwards;
+        }}
+        @keyframes fadeInUp {{
+            from {{ opacity: 0; transform: translateY(24px); }}
+            to   {{ opacity: 1; transform: translateY(0); }}
+        }}
+
+        /* ----- Cascade pour les step-cards de la methodologie ----- */
+        .step-card:nth-of-type(1) {{ animation-delay: 0.0s; }}
+        .step-card:nth-of-type(2) {{ animation-delay: 0.08s; }}
+        .step-card:nth-of-type(3) {{ animation-delay: 0.16s; }}
+        .step-card:nth-of-type(4) {{ animation-delay: 0.24s; }}
+        .step-card:nth-of-type(5) {{ animation-delay: 0.32s; }}
+
+        /* ----- Hover lift sur les cards ----- */
+        .step-card, .pipeline-step {{
+            transition: transform 0.3s cubic-bezier(.2,.8,.2,1),
+                        box-shadow 0.3s cubic-bezier(.2,.8,.2,1);
+        }}
+        .step-card:hover {{
+            transform: translateY(-4px);
+            box-shadow: 0 12px 28px rgba(249,115,22,0.18);
+        }}
+        .pipeline-step:hover {{
+            transform: translateY(-2px);
+            box-shadow: 0 8px 22px rgba(249,115,22,0.15);
+        }}
+
+        /* ----- Containers Streamlit (border=True) : fade + hover ----- */
+        [data-testid="stVerticalBlockBorderWrapper"] {{
+            animation: fadeInUp 0.5s ease-out backwards;
+            transition: transform 0.3s cubic-bezier(.2,.8,.2,1),
+                        box-shadow 0.3s cubic-bezier(.2,.8,.2,1);
+        }}
+        [data-testid="stVerticalBlockBorderWrapper"]:hover {{
+            transform: translateY(-2px);
+        }}
+
+        /* ----- Plotly charts : fade-in ----- */
+        .stPlotlyChart {{ animation: fadeIn 0.7s ease-out; }}
+
+        /* ----- Boutons : hover lift ----- */
+        .stButton button, .stDownloadButton button {{
+            transition: transform 0.2s ease-out, box-shadow 0.25s ease-out,
+                        background-color 0.2s ease-out;
+        }}
+        .stButton button:hover, .stDownloadButton button:hover {{
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(249,115,22,0.35);
+        }}
+        .stButton button:active, .stDownloadButton button:active {{
+            transform: translateY(0);
+        }}
+
+        /* ----- Spinner Streamlit : couleur orange ----- */
+        [data-testid="stSpinner"] > div > div {{
+            border-color: rgba(249,115,22,0.20) !important;
+            border-top-color: {PRIMARY} !important;
+        }}
+
+        /* ----- Tabs : underline + transition lisse ----- */
+        [data-baseweb="tab"] {{
+            transition: color 0.25s ease-out;
+        }}
+        [data-baseweb="tab-highlight"] {{
+            transition: left 0.35s cubic-bezier(.2,.8,.2,1),
+                        width 0.35s cubic-bezier(.2,.8,.2,1) !important;
+            background: {PRIMARY} !important;
+            height: 3px !important;
+            border-radius: 2px !important;
+        }}
+
+        /* ----- File uploader : hover lift ----- */
+        [data-testid="stFileUploader"] section {{
+            transition: border-color 0.25s ease-out, background 0.25s ease-out;
+        }}
+        [data-testid="stFileUploader"] section:hover {{
+            border-color: {PRIMARY} !important;
+            background: rgba(249,115,22,0.06) !important;
+        }}
+
         /* Background anime orange dominant + pattern dots blancs */
         [data-testid="stMain"], section.main {{
             background:
