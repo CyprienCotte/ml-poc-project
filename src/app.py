@@ -20,6 +20,7 @@ import streamlit as st
 import torch
 from PIL import Image
 from sklearn.decomposition import PCA
+from sklearn.metrics import auc, roc_curve
 
 _SRC_DIR = Path(__file__).resolve().parent
 if str(_SRC_DIR) not in sys.path:
@@ -797,7 +798,119 @@ def render_tab_demo(model_key: str, threshold: float) -> None:
     render_demo(model_key, threshold)
 
 
-def render_tab_comparison(model_key: str) -> None:
+@st.cache_data(show_spinner="Calcul de la courbe ROC...")
+def compute_roc_data(model_key: str) -> dict:
+    """Calcule la courbe ROC pour la detection in-D vs OOD (classe positive = in-D).
+
+    Score = max_similarity, plus eleve = in-D plus probable.
+    """
+    classifier = load_classifier(model_key)
+    dataset = GlyphDataset(partition="all", augment=False)
+    raw = classifier.predict(dataset)
+    max_sim = np.asarray(raw["max_similarity"])
+
+    # Labels alignes avec l'ordre du Dataset
+    df = dataset.df.reset_index(drop=True)
+    is_known = (df["partition"] == "in_d").to_numpy().astype(np.int32)
+
+    fpr, tpr, thresholds = roc_curve(is_known, max_sim)
+    return {
+        "fpr": fpr,
+        "tpr": tpr,
+        "thresholds": thresholds,
+        "auroc": auc(fpr, tpr),
+        "max_sim": max_sim,
+    }
+
+
+def render_roc_curve(model_key: str, threshold: float) -> None:
+    """Courbe ROC interactive avec un marqueur qui suit le seuil OOD courant."""
+    data = compute_roc_data(model_key)
+    fpr = data["fpr"]
+    tpr = data["tpr"]
+    thresholds = data["thresholds"]
+    auroc = data["auroc"]
+
+    # Trouver le point de la courbe le plus proche du seuil courant
+    idx = int(np.argmin(np.abs(thresholds - threshold)))
+    cur_fpr = float(fpr[idx])
+    cur_tpr = float(tpr[idx])
+    cur_thr = float(thresholds[idx])
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=[0, 1], y=[0, 1],
+            mode="lines",
+            line=dict(color="#9CA3AF", width=1.5, dash="dash"),
+            name="Random (AUC=0.5)",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=fpr, y=tpr,
+            mode="lines",
+            line=dict(color=PRIMARY, width=3),
+            name=f"ROC (AUC={auroc:.3f})",
+            hovertemplate="FPR=%{x:.3f}<br>TPR=%{y:.3f}<extra></extra>",
+            fill="tozeroy",
+            fillcolor="rgba(249,115,22,0.10)",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[cur_fpr], y=[cur_tpr],
+            mode="markers",
+            marker=dict(
+                size=18,
+                color=ACCENT_BLUE,
+                symbol="circle",
+                line=dict(color="white", width=3),
+            ),
+            name=f"Seuil = {cur_thr:.3f}",
+            hovertemplate=(
+                f"<b>Seuil actuel</b><br>Seuil={cur_thr:.3f}<br>"
+                f"TPR={cur_tpr:.3f}<br>FPR={cur_fpr:.3f}<extra></extra>"
+            ),
+        )
+    )
+
+    fig.update_layout(
+        height=460,
+        xaxis=dict(
+            title="False Positive Rate (FPR)",
+            range=[-0.02, 1.02],
+            gridcolor="#E5E7EB",
+            zeroline=False,
+        ),
+        yaxis=dict(
+            title="True Positive Rate (TPR)",
+            range=[-0.02, 1.02],
+            gridcolor="#E5E7EB",
+            zeroline=False,
+        ),
+        legend=dict(orientation="h", y=-0.15, x=0.5, xanchor="center"),
+        **PLOTLY_LAYOUT,
+    )
+    st.plotly_chart(fig, width="stretch")
+
+    # Indicateurs sous la courbe
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("AUROC", f"{auroc:.3f}")
+    c2.metric("Seuil courant", f"{cur_thr:.3f}")
+    c3.metric("TPR (in-D detectes)", f"{cur_tpr:.1%}")
+    c4.metric("FPR (OOD mal classes)", f"{cur_fpr:.1%}")
+
+    st.caption(
+        "**Lecture** : a chaque valeur du seuil correspond un point sur la courbe. "
+        "Deplace le slider **Seuil OOD** dans la sidebar : le point bleu suit en temps reel. "
+        "Tu vois directement le trade-off entre detecter les polices connues (TPR) "
+        "et eviter les faux positifs (FPR)."
+    )
+
+
+def render_tab_comparison(model_key: str, threshold: float) -> None:
     st.markdown(
         f"<h2 style='color:{TEXT_DARK};margin-top:0.5rem'>Comparaison des modeles</h2>",
         unsafe_allow_html=True,
@@ -805,12 +918,15 @@ def render_tab_comparison(model_key: str) -> None:
     st.markdown(
         f"<p style='color:{TEXT_MUTED};margin-bottom:1.5rem'>"
         "Cette page rassemble les <strong>chiffres techniques</strong> derriere la POC : "
-        "metriques d'evaluation des deux modeles (fine-tune vs baseline) et visualisation 2D "
+        "metriques d'evaluation des deux modeles, courbe ROC interactive et visualisation 3D "
         "des polices dans l'espace latent du modele selectionne."
         "</p>",
         unsafe_allow_html=True,
     )
     render_metrics_overview()
+    st.divider()
+    st.subheader("Courbe ROC interactive (modele selectionne)")
+    render_roc_curve(model_key, threshold)
     st.divider()
     render_pca_viz(model_key)
 
@@ -1305,7 +1421,7 @@ def build_app() -> None:
         render_tab_demo(model_key, threshold)
 
     with tab_compare:
-        render_tab_comparison(model_key)
+        render_tab_comparison(model_key, threshold)
 
     with tab_gallery:
         render_tab_gallery()
