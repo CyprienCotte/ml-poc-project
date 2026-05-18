@@ -101,20 +101,28 @@ class FontSimilarityClassifier:
         self, X: Union[torch.Tensor, Dataset], batch_size: int = 32
     ) -> dict[str, np.ndarray]:
         """Inference sur un tensor batche ou un Dataset PyTorch."""
+        embeddings = self.extract_embeddings(X, batch_size=batch_size)
+        return self._scores_from_embeddings(embeddings)
+
+    def extract_embeddings(
+        self, X: Union[torch.Tensor, Dataset], batch_size: int = 32
+    ) -> np.ndarray:
+        """Retourne les embeddings projetes + L2-normalises (utilisable pour viz)."""
         if isinstance(X, torch.Tensor):
-            embeddings = self._extract_processed_embeddings(X)
-        elif isinstance(X, Dataset):
+            return self._extract_processed_embeddings(X)
+        if isinstance(X, Dataset):
             loader = DataLoader(X, batch_size=batch_size, shuffle=False)
             all_emb = []
             for x, _ in loader:
                 all_emb.append(self._extract_processed_embeddings(x))
-            embeddings = np.concatenate(all_emb, axis=0)
-        else:
-            raise TypeError(
-                f"X must be a torch.Tensor or a torch.utils.data.Dataset, "
-                f"got {type(X).__name__}"
-            )
+            return np.concatenate(all_emb, axis=0)
+        raise TypeError(
+            f"X must be a torch.Tensor or a torch.utils.data.Dataset, "
+            f"got {type(X).__name__}"
+        )
 
+    def scores_from_embeddings(self, embeddings: np.ndarray) -> dict[str, np.ndarray]:
+        """Public wrapper autour de _scores_from_embeddings (utile pour l'app)."""
         return self._scores_from_embeddings(embeddings)
 
     def _extract_processed_embeddings(self, x: torch.Tensor) -> np.ndarray:
