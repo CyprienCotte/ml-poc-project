@@ -26,7 +26,7 @@ if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
 from config import MODEL_METRICS_FILE, MODELS, PROJECT_ROOT  # noqa: E402
-from dataset import GlyphDataset, build_eval_transform  # noqa: E402
+from dataset import MANIFEST_PATH, GlyphDataset, build_eval_transform  # noqa: E402
 from glyph_renderer import CHARS, char_filename, render_glyph  # noqa: E402
 from model import extract_embedding  # noqa: E402
 from model_io import load_model  # noqa: E402
@@ -888,6 +888,129 @@ METHODOLOGY_STEPS = [
 ]
 
 
+# ----------------------------- Tab : Galerie polices -----------------------------
+
+
+@st.cache_data
+def _load_gallery_fonts() -> pd.DataFrame:
+    """Une ligne par police (font_slug, partition, font_file)."""
+    manifest_df = pd.read_csv(MANIFEST_PATH)
+    fonts = (
+        manifest_df.groupby(["font_slug", "partition", "font_file"])
+        .size()
+        .reset_index(name="n_glyphs")
+    )
+    return fonts.sort_values(["partition", "font_slug"], ascending=[False, True]).reset_index(drop=True)
+
+
+def _render_font_card(font_row: pd.Series) -> None:
+    """Card preview d'une police : badge partition + nom + 3 lettres (A, a, g)."""
+    slug = font_row["font_slug"]
+    partition = font_row["partition"]
+    badge_color = PRIMARY if partition == "in_d" else ACCENT_BLUE
+    badge_text = "in-D" if partition == "in_d" else "OOD"
+
+    with st.container(border=True):
+        st.markdown(
+            f"<div style='display:flex;align-items:center;gap:0.5rem;margin-bottom:0.6rem'>"
+            f"<span style='background:{badge_color};color:white;padding:0.18rem 0.55rem;"
+            f"border-radius:6px;font-size:0.72rem;font-weight:700;letter-spacing:0.02em'>"
+            f"{badge_text}</span>"
+            f"<span style='font-weight:600;font-size:0.85rem;color:{TEXT_DARK};"
+            f"white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{slug}</span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+        preview_chars = ["A", "a", "g"]
+        cols = st.columns(3)
+        for col, char in zip(cols, preview_chars):
+            path = PROJECT_ROOT / "data" / "processed" / slug / char_filename(char)
+            if path.exists():
+                col.image(Image.open(path), width="stretch")
+
+
+def _render_font_grid(fonts_df: pd.DataFrame, cols_per_row: int = 4) -> None:
+    fonts = fonts_df.to_dict("records")
+    for i in range(0, len(fonts), cols_per_row):
+        row_cols = st.columns(cols_per_row)
+        for col, font in zip(row_cols, fonts[i : i + cols_per_row]):
+            with col:
+                _render_font_card(pd.Series(font))
+
+
+def _render_font_detail(font_slug: str) -> None:
+    """Affiche les 52 glyphes d'une police, en grille 13 colonnes (a-z puis A-Z)."""
+    n_cols = 13
+    for label, chars in [("Minuscules", CHARS[:26]), ("Majuscules", CHARS[26:])]:
+        st.markdown(
+            f"<div style='font-weight:600;color:{TEXT_DARK};margin:1rem 0 0.5rem 0;"
+            f"background:rgba(255,255,255,0.95);padding:0.4rem 0.75rem;border-radius:6px;"
+            f"display:inline-block'>{label}</div>",
+            unsafe_allow_html=True,
+        )
+        for row_start in range(0, len(chars), n_cols):
+            row_chars = chars[row_start : row_start + n_cols]
+            cols = st.columns(n_cols)
+            for col, char in zip(cols, row_chars):
+                path = PROJECT_ROOT / "data" / "processed" / font_slug / char_filename(char)
+                if path.exists():
+                    col.image(Image.open(path), caption=char, width="stretch")
+
+
+def render_tab_gallery() -> None:
+    st.markdown(
+        f"<h2 style='color:{TEXT_DARK};margin-top:0.5rem'>Notre base de polices de reference</h2>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<p style='color:{TEXT_MUTED};margin-bottom:1.5rem'>"
+        "<strong>22 polices au total</strong> : 16 servent a entrainer le modele (in-D) "
+        "et 6 sont reservees comme test 'Inconnu' (OOD). "
+        "Survole une police pour voir trois caracteres caracteristiques, ou explore-en une en detail "
+        "ci-dessous pour voir ses 52 glyphes."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    fonts_df = _load_gallery_fonts()
+    in_d_fonts = fonts_df[fonts_df["partition"] == "in_d"]
+    ood_fonts = fonts_df[fonts_df["partition"] == "ood"]
+
+    st.markdown(
+        f"<h3 style='color:{TEXT_DARK};margin-top:0.5rem'>"
+        f"Polices in-distribution ({len(in_d_fonts)})</h3>"
+        f"<p style='color:{TEXT_MUTED};font-size:0.9rem;margin-bottom:1rem'>"
+        "Connues du modele : il a appris a les reconnaitre et les ranger dans son espace d'embedding."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+    _render_font_grid(in_d_fonts)
+
+    st.markdown(
+        f"<h3 style='color:{TEXT_DARK};margin-top:2rem'>"
+        f"Polices out-of-distribution ({len(ood_fonts)})</h3>"
+        f"<p style='color:{TEXT_MUTED};font-size:0.9rem;margin-bottom:1rem'>"
+        "Inconnues du modele : reservees pour tester sa capacite a dire 'Je ne sais pas'."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+    _render_font_grid(ood_fonts)
+
+    st.divider()
+    st.markdown(
+        f"<h3 style='color:{TEXT_DARK};margin-top:0.5rem'>Explorer une police en detail</h3>",
+        unsafe_allow_html=True,
+    )
+    all_fonts = fonts_df["font_slug"].tolist()
+    selected = st.selectbox(
+        "Choisis une police pour voir tous ses 52 glyphes",
+        all_fonts,
+        index=0,
+    )
+    if selected:
+        _render_font_detail(selected)
+
+
 def render_tab_methodology() -> None:
     st.markdown(
         f"<h2 style='color:{TEXT_DARK};margin-top:0.5rem'>Methodologie du projet</h2>",
@@ -1174,8 +1297,8 @@ def build_app() -> None:
 
     model_key, threshold = render_sidebar()
 
-    tab_demo, tab_compare, tab_methodo, tab_math = st.tabs(
-        ["Demo", "Comparaison modeles", "Methodologie", "Sous le capot"]
+    tab_demo, tab_compare, tab_gallery, tab_methodo, tab_math = st.tabs(
+        ["Demo", "Comparaison modeles", "Galerie", "Methodologie", "Sous le capot"]
     )
 
     with tab_demo:
@@ -1183,6 +1306,9 @@ def build_app() -> None:
 
     with tab_compare:
         render_tab_comparison(model_key)
+
+    with tab_gallery:
+        render_tab_gallery()
 
     with tab_methodo:
         render_tab_methodology()
