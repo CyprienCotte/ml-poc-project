@@ -30,6 +30,7 @@ from config import MODEL_METRICS_FILE, MODELS, PROJECT_ROOT  # noqa: E402
 from dataset import MANIFEST_PATH, GlyphDataset, build_eval_transform  # noqa: E402
 from glyph_renderer import CHARS, char_filename, render_glyph  # noqa: E402
 from gradcam import compute_grad_cam, make_gradcam_overlay  # noqa: E402
+from report_generator import generate_pdf_report  # noqa: E402
 from model import extract_embedding  # noqa: E402
 from model_io import load_model  # noqa: E402
 
@@ -622,7 +623,21 @@ def render_demo(model_key: str, threshold: float) -> None:
     render_glyph_comparison(images, chars_ok, top_labels_ordered, uploaded.name)
 
     # Grad-CAM : visualisation de ce que le modele regarde
-    render_gradcam_section(classifier, batch, images, chars_ok)
+    gradcam_overlays = render_gradcam_section(classifier, batch, images, chars_ok)
+
+    # Bouton de telechargement du rapport PDF
+    render_pdf_download_button(
+        uploaded_font_name=uploaded.name,
+        model_name=MODELS[model_key]["name"],
+        is_known=is_known_global,
+        mean_max_sim=mean_max_sim,
+        threshold=threshold,
+        top_labels_ordered=top_labels_ordered,
+        top_scores=[float(mean_softmax[int(i)]) for i in top3_idx],
+        images=images,
+        chars_ok=chars_ok,
+        gradcam_overlays=gradcam_overlays,
+    )
 
     with st.expander("Voir tous les glyphes rendus de la police uploadee"):
         n_cols = 8
@@ -706,13 +721,11 @@ def render_gradcam_section(
     batch_tensor: torch.Tensor,
     images: list[np.ndarray],
     chars_ok: list[str],
-) -> None:
-    """Affiche les heatmaps Grad-CAM pour 6 glyphes iconiques.
+) -> list[dict]:
+    """Affiche les heatmaps Grad-CAM et retourne les overlays calcules (pour PDF).
 
-    Limite au modele fine-tuned (fc = 16 classes). Le baseline (fc = 1000 ImageNet)
-    n'a pas de sens pour Grad-CAM dans ce contexte.
+    Returns: liste de dicts {"char": str, "overlay": PIL.Image, "target_font": str}.
     """
-    # Detecter si le modele a une fc adaptee aux 16 polices
     fc_out_features = getattr(classifier.resnet.fc, "out_features", None)
     n_ref = len(classifier.reference_labels)
     is_finetuned = fc_out_features == n_ref
@@ -725,7 +738,7 @@ def render_gradcam_section(
             "adaptee aux polices de la base). Le baseline ResNet18 ImageNet a 1000 classes "
             "sans rapport avec les polices, donc le resultat ne serait pas interpretable."
         )
-        return
+        return []
 
     st.caption(
         "Pour chaque glyphe, la heatmap **jet** montre les regions sur lesquelles le ResNet18 "
@@ -736,8 +749,9 @@ def render_gradcam_section(
     available = [c for c in iconic_chars if c in chars_ok]
     if not available:
         st.warning("Aucun caractere iconique disponible pour Grad-CAM.")
-        return
+        return []
 
+    overlays_for_pdf: list[dict] = []
     cols = st.columns(len(available))
     for col, char in zip(cols, available):
         idx = chars_ok.index(char)
@@ -760,6 +774,75 @@ def render_gradcam_section(
             f"</div>",
             unsafe_allow_html=True,
         )
+        overlays_for_pdf.append({"char": char, "overlay": overlay, "target_font": target_font})
+
+    return overlays_for_pdf
+
+
+def _build_side_by_side_for_pdf(
+    images: list[np.ndarray],
+    chars_ok: list[str],
+    top_labels_ordered: list[str],
+) -> list[dict]:
+    """Construit la liste side-by-side (3 caracteres iconiques) pour le PDF."""
+    iconic = ["a", "A", "g"]
+    result = []
+    for char in iconic:
+        if char not in chars_ok:
+            continue
+        uploaded_pil = Image.fromarray(images[chars_ok.index(char)], mode="L")
+        refs = []
+        for slug in top_labels_ordered:
+            ref_path = PROJECT_ROOT / "data" / "processed" / slug / char_filename(char)
+            refs.append(Image.open(ref_path) if ref_path.exists() else None)
+        result.append({"char": char, "uploaded": uploaded_pil, "refs": refs})
+    return result
+
+
+def render_pdf_download_button(
+    uploaded_font_name: str,
+    model_name: str,
+    is_known: bool,
+    mean_max_sim: float,
+    threshold: float,
+    top_labels_ordered: list[str],
+    top_scores: list[float],
+    images: list[np.ndarray],
+    chars_ok: list[str],
+    gradcam_overlays: list[dict],
+) -> None:
+    """Genere le PDF a la volee et expose un bouton de telechargement."""
+    st.markdown("#### Rapport d'analyse")
+    st.caption(
+        "Telecharge un rapport PDF complet : decision, top-3 polices, comparaison "
+        "cote a cote, et visualisations Grad-CAM."
+    )
+
+    side_by_side = _build_side_by_side_for_pdf(images, chars_ok, top_labels_ordered)
+    try:
+        pdf_bytes = generate_pdf_report(
+            uploaded_font_name=uploaded_font_name,
+            model_name=model_name,
+            is_known=is_known,
+            mean_max_sim=float(mean_max_sim),
+            threshold=float(threshold),
+            top_labels=top_labels_ordered,
+            top_scores=[float(s) for s in top_scores],
+            side_by_side=side_by_side,
+            gradcam_overlays=gradcam_overlays,
+        )
+    except Exception as exc:
+        st.error(f"Echec generation du PDF : {exc}")
+        return
+
+    safe_name = Path(uploaded_font_name).stem
+    st.download_button(
+        label="Telecharger le rapport PDF",
+        data=pdf_bytes,
+        file_name=f"rapport_{safe_name}.pdf",
+        mime="application/pdf",
+        type="primary",
+    )
 
 
 def render_pca_viz(model_key: str) -> None:

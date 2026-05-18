@@ -18,5 +18,6 @@ streamlit
 xgboost
 freetype-py
 Pillow
+reportlab
 torch
 torchvision
