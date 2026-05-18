@@ -29,6 +29,7 @@ if str(_SRC_DIR) not in sys.path:
 from config import MODEL_METRICS_FILE, MODELS, PROJECT_ROOT  # noqa: E402
 from dataset import MANIFEST_PATH, GlyphDataset, build_eval_transform  # noqa: E402
 from glyph_renderer import CHARS, char_filename, render_glyph  # noqa: E402
+from gradcam import compute_grad_cam, make_gradcam_overlay  # noqa: E402
 from model import extract_embedding  # noqa: E402
 from model_io import load_model  # noqa: E402
 
@@ -620,6 +621,9 @@ def render_demo(model_key: str, threshold: float) -> None:
     top_labels_ordered = [labels[int(i)] for i in top3_idx]
     render_glyph_comparison(images, chars_ok, top_labels_ordered, uploaded.name)
 
+    # Grad-CAM : visualisation de ce que le modele regarde
+    render_gradcam_section(classifier, batch, images, chars_ok)
+
     with st.expander("Voir tous les glyphes rendus de la police uploadee"):
         n_cols = 8
         rows = [chars_ok[i : i + n_cols] for i in range(0, len(chars_ok), n_cols)]
@@ -695,6 +699,67 @@ def render_glyph_comparison(
                     "<div style='text-align:center;color:#999;padding-top:1.5rem'>—</div>",
                     unsafe_allow_html=True,
                 )
+
+
+def render_gradcam_section(
+    classifier,
+    batch_tensor: torch.Tensor,
+    images: list[np.ndarray],
+    chars_ok: list[str],
+) -> None:
+    """Affiche les heatmaps Grad-CAM pour 6 glyphes iconiques.
+
+    Limite au modele fine-tuned (fc = 16 classes). Le baseline (fc = 1000 ImageNet)
+    n'a pas de sens pour Grad-CAM dans ce contexte.
+    """
+    # Detecter si le modele a une fc adaptee aux 16 polices
+    fc_out_features = getattr(classifier.resnet.fc, "out_features", None)
+    n_ref = len(classifier.reference_labels)
+    is_finetuned = fc_out_features == n_ref
+
+    st.markdown("#### Ce que le modele regarde (Grad-CAM)")
+
+    if not is_finetuned:
+        st.info(
+            "Grad-CAM n'est calcule que pour le modele fine-tune (sa derniere couche est "
+            "adaptee aux polices de la base). Le baseline ResNet18 ImageNet a 1000 classes "
+            "sans rapport avec les polices, donc le resultat ne serait pas interpretable."
+        )
+        return
+
+    st.caption(
+        "Pour chaque glyphe, la heatmap **jet** montre les regions sur lesquelles le ResNet18 "
+        "fine-tune se base pour reconnaitre la police. Rouge = forte importance, bleu = peu importante."
+    )
+
+    iconic_chars = ["a", "e", "g", "A", "M", "R"]
+    available = [c for c in iconic_chars if c in chars_ok]
+    if not available:
+        st.warning("Aucun caractere iconique disponible pour Grad-CAM.")
+        return
+
+    cols = st.columns(len(available))
+    for col, char in zip(cols, available):
+        idx = chars_ok.index(char)
+        sample_tensor = batch_tensor[idx : idx + 1]
+        heatmap, target = compute_grad_cam(classifier.resnet, sample_tensor)
+        original_pil = Image.fromarray(images[idx], mode="L")
+        overlay = make_gradcam_overlay(original_pil, heatmap, alpha=0.45)
+
+        target_font = (
+            classifier.reference_labels[target]
+            if 0 <= target < len(classifier.reference_labels)
+            else "?"
+        )
+        col.image(overlay, width="stretch")
+        col.markdown(
+            f"<div style='text-align:center;font-size:0.8rem;color:{TEXT_DARK};"
+            f"background:rgba(255,255,255,0.95);border-radius:6px;padding:0.3rem;"
+            f"margin-top:0.25rem'>"
+            f"<strong>{char}</strong> -> <span style='color:{PRIMARY}'>{target_font}</span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
 
 def render_pca_viz(model_key: str) -> None:
