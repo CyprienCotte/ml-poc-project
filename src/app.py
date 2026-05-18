@@ -1,11 +1,9 @@
 """Streamlit app for the Font Similarity POC.
 
-Permet a l'utilisateur d'uploader un fichier .ttf ou .otf, puis :
-- Rend les 52 glyphes a-z + A-Z en 50x50.
-- Calcule l'embedding de chaque glyphe via le modele selectionne (fine-tuned ou baseline).
-- Decide Connu / Inconnu avec un seuil ajustable (slider).
-- Affiche le top-3 polices ressemblantes (softmax moyen).
-- Visualise les polices in-D et OOD dans un espace 2D PCA, avec la nouvelle police en surimpression.
+3 onglets :
+- Demo : upload d'un .ttf/.otf, decision Connu/Inconnu, top-3 polices, viz 2D.
+- Methodologie : timeline des 5 phases du projet.
+- Sous le capot : schema interactif du pipeline mathematique sur un glyphe.
 """
 
 from __future__ import annotations
@@ -23,15 +21,268 @@ import torch
 from PIL import Image
 from sklearn.decomposition import PCA
 
-# Garantit que src/ est dans sys.path quand on lance via streamlit run
 _SRC_DIR = Path(__file__).resolve().parent
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
 from config import MODEL_METRICS_FILE, MODELS, PROJECT_ROOT  # noqa: E402
-from dataset import GlyphDataset, OOD_LABEL, build_eval_transform  # noqa: E402
+from dataset import GlyphDataset, build_eval_transform  # noqa: E402
 from glyph_renderer import CHARS, render_glyph  # noqa: E402
+from model import extract_embedding  # noqa: E402
 from model_io import load_model  # noqa: E402
+
+
+# ----------------------------- Theme / constants -----------------------------
+
+PRIMARY = "#F97316"     # orange
+SOFT_BLUE = "#E0F2FE"   # bleu clair (panels)
+ACCENT_BLUE = "#0EA5E9" # bleu accent
+TEXT_DARK = "#1F2937"
+TEXT_MUTED = "#6B7280"
+COLOR_KNOWN = "#16A34A"      # vert pour "Connu"
+COLOR_UNKNOWN = "#DC2626"    # rouge pour "Inconnu"
+COLOR_UPLOAD = "#7C3AED"     # violet pour les uploads sur la viz 2D
+
+PLOTLY_LAYOUT = dict(
+    paper_bgcolor="rgba(0,0,0,0)",
+    plot_bgcolor="rgba(0,0,0,0)",
+    font=dict(family="sans serif", color=TEXT_DARK),
+    margin=dict(l=10, r=10, t=30, b=10),
+)
+
+
+def inject_custom_css() -> None:
+    st.markdown(
+        f"""
+        <style>
+        /* Background anime orange dominant + pattern dots blancs */
+        [data-testid="stMain"], section.main {{
+            background:
+                /* Pattern dots blancs */
+                radial-gradient(circle, rgba(255,255,255,0.22) 1.3px, transparent 2px) 0 0 / 28px 28px,
+                /* Spots lumineux mobiles */
+                radial-gradient(ellipse at 20% 25%, rgba(255,255,255,0.30) 0%, transparent 50%),
+                radial-gradient(ellipse at 80% 75%, rgba(255,237,213,0.35) 0%, transparent 55%),
+                radial-gradient(ellipse at 50% 50%, rgba(255,255,255,0.22) 0%, transparent 60%),
+                /* Fond orange degrade */
+                linear-gradient(135deg, #F97316 0%, #FB923C 35%, #FDBA74 65%, #FB923C 100%);
+            background-attachment: fixed;
+            background-size: 28px 28px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+            animation: bgDrift 30s ease-in-out infinite alternate;
+        }}
+        @keyframes bgDrift {{
+            0%   {{ background-position: 0 0, 0% 0%, 0% 0%, 0% 0%, 0% 0%; }}
+            100% {{ background-position: 0 0, 12% -8%, -10% 12%, 6% 4%, 0% 0%; }}
+        }}
+        /* Containers + cards : fond blanc opaque pour rester lisibles sur le orange */
+        [data-testid="stMain"] .stContainer,
+        [data-testid="stMain"] [data-testid="stExpander"],
+        [data-testid="stMain"] [data-testid="stFileUploader"],
+        [data-testid="stMain"] [data-testid="stMetric"],
+        [data-testid="stMain"] .stPlotlyChart {{
+            background: rgba(255,255,255,0.95);
+            border-radius: 12px;
+            box-shadow: 0 4px 18px rgba(249,115,22,0.20);
+        }}
+        [data-testid="stMain"] .stPlotlyChart {{
+            padding: 0.5rem;
+        }}
+        /* Tabs : fond translucide pour rester sur le orange */
+        [data-testid="stTabs"] [data-baseweb="tab-list"] {{
+            background: rgba(255,255,255,0.18);
+            border-radius: 10px;
+            padding: 0.25rem;
+        }}
+        .hero {{
+            background: linear-gradient(135deg, {PRIMARY} 0%, #FB923C 100%);
+            padding: 2rem 2.5rem;
+            border-radius: 14px;
+            color: white;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+            margin-bottom: 1.5rem;
+        }}
+        .hero h1 {{
+            color: white !important;
+            margin: 0 0 0.5rem 0;
+            font-size: 2.2rem;
+            font-weight: 700;
+        }}
+        .hero p {{
+            color: #FFEDD5;
+            margin: 0;
+            font-size: 1.05rem;
+            line-height: 1.5;
+        }}
+        .hero-animated {{
+            position: relative;
+            background: linear-gradient(-45deg, #F97316, #FB923C, #FDBA74, #FF6B35);
+            background-size: 400% 400%;
+            animation: gradientShift 14s ease infinite;
+            padding: 2.5rem 2.5rem;
+            border-radius: 16px;
+            color: white;
+            box-shadow: 0 12px 32px rgba(249,115,22,0.25);
+            margin: 0.5rem 0 1.75rem 0;
+            overflow: hidden;
+        }}
+        .hero-animated h2 {{
+            color: white !important;
+            margin: 0 0 0.6rem 0;
+            font-size: 2rem;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            position: relative;
+            z-index: 2;
+        }}
+        .hero-animated p {{
+            color: #FFEDD5;
+            margin: 0;
+            font-size: 1.1rem;
+            line-height: 1.55;
+            max-width: 680px;
+            position: relative;
+            z-index: 2;
+        }}
+        .hero-blob {{
+            position: absolute;
+            border-radius: 50%;
+            filter: blur(45px);
+            opacity: 0.55;
+            z-index: 1;
+            pointer-events: none;
+        }}
+        .hero-blob-1 {{
+            width: 260px;
+            height: 260px;
+            background: rgba(255,255,255,0.5);
+            top: -80px;
+            right: -60px;
+            animation: floatBlob 11s ease-in-out infinite;
+        }}
+        .hero-blob-2 {{
+            width: 180px;
+            height: 180px;
+            background: rgba(224,242,254,0.6);
+            bottom: -60px;
+            left: 35%;
+            animation: floatBlob 9s ease-in-out infinite reverse;
+        }}
+        .hero-blob-3 {{
+            width: 140px;
+            height: 140px;
+            background: rgba(255,237,213,0.7);
+            top: 35%;
+            left: -40px;
+            animation: floatBlob 13s ease-in-out infinite;
+        }}
+        .hero-network {{
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            opacity: 0.55;
+            z-index: 1;
+            pointer-events: none;
+        }}
+        .hero-network .node {{
+            fill: rgba(255,255,255,0.85);
+            stroke: rgba(255,255,255,0.5);
+            stroke-width: 1;
+        }}
+        .hero-network .edge {{
+            stroke: rgba(255,255,255,0.35);
+            stroke-width: 1;
+            fill: none;
+        }}
+        .hero-network .pulse {{
+            transform-origin: center;
+            animation: pulseNode 3.5s ease-in-out infinite;
+        }}
+        .hero-network .pulse-2 {{
+            animation: pulseNode 4.2s ease-in-out infinite;
+            animation-delay: 0.8s;
+        }}
+        .hero-network .pulse-3 {{
+            animation: pulseNode 3.8s ease-in-out infinite;
+            animation-delay: 1.6s;
+        }}
+        @keyframes pulseNode {{
+            0%, 100% {{ opacity: 0.4; r: 3; }}
+            50%      {{ opacity: 1.0; r: 5; }}
+        }}
+        @keyframes gradientShift {{
+            0%   {{ background-position: 0% 50%; }}
+            50%  {{ background-position: 100% 50%; }}
+            100% {{ background-position: 0% 50%; }}
+        }}
+        @keyframes floatBlob {{
+            0%, 100% {{ transform: translate(0, 0) scale(1); }}
+            33%      {{ transform: translate(40px, -30px) scale(1.1); }}
+            66%      {{ transform: translate(-25px, 25px) scale(0.95); }}
+        }}
+        .decision-known {{
+            background: #ECFDF5;
+            border: 2px solid {COLOR_KNOWN};
+            color: {COLOR_KNOWN};
+            padding: 1rem 1.5rem;
+            border-radius: 10px;
+            font-size: 1.4rem;
+            font-weight: 700;
+            text-align: center;
+        }}
+        .decision-unknown {{
+            background: #FEF2F2;
+            border: 2px solid {COLOR_UNKNOWN};
+            color: {COLOR_UNKNOWN};
+            padding: 1rem 1.5rem;
+            border-radius: 10px;
+            font-size: 1.4rem;
+            font-weight: 700;
+            text-align: center;
+        }}
+        .step-card {{
+            background: {SOFT_BLUE};
+            border-left: 4px solid {PRIMARY};
+            padding: 1.25rem 1.5rem;
+            border-radius: 8px;
+            margin-bottom: 1rem;
+        }}
+        .step-card h3 {{
+            margin: 0 0 0.5rem 0;
+            color: {TEXT_DARK};
+        }}
+        .step-card p {{
+            margin: 0;
+            color: {TEXT_MUTED};
+        }}
+        .pipeline-step {{
+            background: white;
+            border: 1px solid {SOFT_BLUE};
+            border-radius: 10px;
+            padding: 1rem 1.25rem;
+            margin: 0.5rem 0;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+        }}
+        .pipeline-step h4 {{
+            margin: 0 0 0.25rem 0;
+            color: {PRIMARY};
+            font-size: 1.05rem;
+        }}
+        .pipeline-step .desc {{
+            color: {TEXT_MUTED};
+            font-size: 0.9rem;
+            margin-bottom: 0.5rem;
+        }}
+        .arrow {{
+            text-align: center;
+            color: {PRIMARY};
+            font-size: 1.5rem;
+            margin: 0.25rem 0;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 # ----------------------------- Cache helpers -----------------------------
@@ -39,23 +290,14 @@ from model_io import load_model  # noqa: E402
 
 @st.cache_resource(show_spinner="Chargement du modele...")
 def load_classifier(model_key: str):
-    """Charge un FontSimilarityClassifier depuis disque (cache joblib)."""
     return load_model(MODELS[model_key]["path"])
 
 
 @st.cache_data(show_spinner="Calcul des embeddings pour la viz 2D...")
 def compute_visualization_data(model_key: str) -> dict:
-    """Calcule les embeddings 2D pour tout le dataset (in-D + OOD) via PCA(2).
-
-    Returns un dict :
-    - points : DataFrame (N, [x, y, font, partition, char])
-    - in_d_centroids : DataFrame (N_inD, [x, y, font])
-    - pca2 : sklearn.decomposition.PCA(2) (re-utilisable pour projeter de nouveaux points)
-    - ref_embeddings : ndarray (N_inD, 64) embeddings de reference du modele
-    """
     classifier = load_classifier(model_key)
     dataset = GlyphDataset(partition="all", augment=False)
-    embeddings = classifier.extract_embeddings(dataset)  # (1144, 64) L2-normalise
+    embeddings = classifier.extract_embeddings(dataset)
 
     pca2 = PCA(n_components=2, random_state=42)
     coords_2d = pca2.fit_transform(embeddings)
@@ -64,25 +306,17 @@ def compute_visualization_data(model_key: str) -> dict:
     df["x"] = coords_2d[:, 0]
     df["y"] = coords_2d[:, 1]
 
-    # Centroides 2D par police (pour scatter plus lisible)
-    centroids = df.groupby(["font_slug", "partition"]).agg(x=("x", "mean"), y=("y", "mean")).reset_index()
+    centroids = (
+        df.groupby(["font_slug", "partition"]).agg(x=("x", "mean"), y=("y", "mean")).reset_index()
+    )
 
-    return {
-        "points": df,
-        "centroids": centroids,
-        "pca2": pca2,
-        "ref_embeddings_64d": classifier.reference_embeddings,
-    }
+    return {"points": df, "centroids": centroids, "pca2": pca2}
 
 
-# ----------------------------- Glyph rendering helpers -----------------------------
+# ----------------------------- Helpers : rendering glyphs from upload -----------------------------
 
 
 def render_uploaded_font(ttf_bytes: bytes) -> tuple[list[np.ndarray], list[str]]:
-    """Rend les 52 glyphes a-z + A-Z a partir des bytes d'un .ttf/.otf.
-
-    Returns (images, chars) ou images est une liste de ndarray 50x50 uint8.
-    """
     with tempfile.NamedTemporaryFile(suffix=".ttf", delete=False) as tmp:
         tmp.write(ttf_bytes)
         tmp_path = Path(tmp.name)
@@ -103,7 +337,6 @@ def render_uploaded_font(ttf_bytes: bytes) -> tuple[list[np.ndarray], list[str]]
 
 
 def images_to_batch_tensor(images: list[np.ndarray]) -> torch.Tensor:
-    """Convertit une liste d'images 50x50 uint8 en tensor batch (N, 3, 224, 224) normalise."""
     transform = build_eval_transform()
     tensors = []
     for arr in images:
@@ -112,205 +345,78 @@ def images_to_batch_tensor(images: list[np.ndarray]) -> torch.Tensor:
     return torch.stack(tensors, dim=0)
 
 
-# ----------------------------- UI sections -----------------------------
+# ----------------------------- Hero / Sidebar -----------------------------
 
 
-def section_metrics() -> None:
-    st.subheader("Evaluation comparative des modeles")
-    if MODEL_METRICS_FILE.exists():
-        df = pd.read_csv(MODEL_METRICS_FILE)
-        display_cols = [
-            "model_name",
-            "auroc_ood",
-            "top1_accuracy_inD",
-            "top3_accuracy_inD",
-            "unknown_recall",
-        ]
-        existing = [c for c in display_cols if c in df.columns]
-        st.dataframe(df[existing], width="stretch", hide_index=True)
-        st.caption(
-            "Metriques calculees par scripts/main.py. Le seuil OOD utilise dans ce CSV "
-            "est celui calibre via Youden's J (figure dans le modele sauvegarde)."
-        )
-    else:
-        st.info(
-            "Aucune metrique disponible. Lance `python scripts/main.py` pour les calculer."
-        )
-
-
-def section_demo(model_key: str, threshold_override: float) -> None:
-    st.subheader("Demo : analyse d'une police uploadee")
-    uploaded = st.file_uploader(
-        "Depose un fichier .ttf ou .otf",
-        type=["ttf", "otf"],
-        help="L'app va generer les 52 glyphes (a-z + A-Z) et les comparer aux polices de la base.",
-    )
-
-    if uploaded is None:
-        st.info(
-            "Aucun fichier charge. Tu peux tester avec une police de `data/raw/` "
-            "ou en uploader une nouvelle."
-        )
-        return
-
-    classifier = load_classifier(model_key)
-
-    with st.spinner("Rendu des 52 glyphes + inference..."):
-        images, chars_ok = render_uploaded_font(uploaded.getvalue())
-        if not images:
-            st.error("Aucun glyphe n'a pu etre rendu. Verifie que le fichier est une police valide.")
-            return
-
-        batch = images_to_batch_tensor(images)
-        raw = classifier.predict(batch)
-
-    softmax = raw["softmax_distribution"]  # (N, 16)
-    max_sim = raw["max_similarity"]  # (N,)
-
-    # Agrégation au niveau police : moyenne des distributions softmax
-    mean_softmax = softmax.mean(axis=0)
-    mean_max_sim = float(max_sim.mean())
-    is_known_global = mean_max_sim >= threshold_override
-    top3_idx = np.argsort(-mean_softmax)[:3]
-    labels = classifier.reference_labels
-
-    # Decision par glyphe selon le seuil override
-    per_glyph_known = (max_sim >= threshold_override).astype(int)
-    n_known = int(per_glyph_known.sum())
-
-    # --- Affichage des indicateurs ---
-    col1, col2, col3 = st.columns(3)
-    col1.metric(
-        "Decision globale",
-        "Connu" if is_known_global else "Inconnu",
-        help=f"Basee sur mean_max_sim ({mean_max_sim:.3f}) vs seuil ({threshold_override:.3f}).",
-    )
-    col2.metric(
-        "Similarite moyenne",
-        f"{mean_max_sim:.3f}",
-        delta=f"{mean_max_sim - threshold_override:+.3f} vs seuil",
-    )
-    col3.metric(
-        "Glyphes 'Connu'",
-        f"{n_known}/{len(images)}",
-        help="Nombre de glyphes individuellement classes 'Connu' avec le seuil courant.",
-    )
-
-    # --- Top-3 polices ressemblantes ---
-    st.markdown("#### Top-3 polices les plus proches (softmax moyen)")
-    top_df = pd.DataFrame(
-        {
-            "Police": [labels[i] for i in top3_idx],
-            "Score softmax moyen": [float(mean_softmax[i]) for i in top3_idx],
-        }
-    )
-    fig_top = px.bar(
-        top_df,
-        x="Score softmax moyen",
-        y="Police",
-        orientation="h",
-        text=top_df["Score softmax moyen"].map(lambda v: f"{v:.1%}"),
-    )
-    fig_top.update_traces(textposition="outside")
-    fig_top.update_layout(yaxis=dict(autorange="reversed"), height=260, margin=dict(l=10, r=10, t=10, b=10))
-    st.plotly_chart(fig_top, width="stretch")
-
-    # --- Preview de quelques glyphes ---
-    with st.expander("Apercu de quelques glyphes rendus"):
-        preview_chars = ["a", "e", "g", "n", "A", "M", "R", "S"]
-        preview = [(c, images[chars_ok.index(c)]) for c in preview_chars if c in chars_ok]
-        cols = st.columns(len(preview))
-        for col, (c, img) in zip(cols, preview):
-            col.image(Image.fromarray(img), caption=c, width=80)
-
-    # --- Embedding pour la viz 2D (retourne dans la section viz) ---
-    st.session_state["uploaded_embeddings"] = classifier.extract_embeddings(batch)
-    st.session_state["uploaded_font_name"] = uploaded.name
-
-
-def section_pca_visualization(model_key: str) -> None:
-    st.subheader("Espace 2D des polices (PCA des embeddings)")
-
-    viz = compute_visualization_data(model_key)
-    points = viz["points"]
-
-    # Plot des points individuels colores par police, formes par partition
-    fig = px.scatter(
-        points,
-        x="x",
-        y="y",
-        color="font_slug",
-        symbol="partition",
-        hover_data=["char", "font_file", "partition"],
-        symbol_map={"in_d": "circle", "ood": "x"},
-        opacity=0.7,
-    )
-    fig.update_traces(marker=dict(size=8))
-
-    # Ajout des centroides en gros marqueurs
-    centroids = viz["centroids"]
-    for partition, marker in [("in_d", "diamond"), ("ood", "star")]:
-        sub = centroids[centroids["partition"] == partition]
-        fig.add_trace(
-            go.Scatter(
-                x=sub["x"],
-                y=sub["y"],
-                mode="markers+text",
-                marker=dict(symbol=marker, size=18, color="white", line=dict(color="black", width=2)),
-                text=sub["font_slug"],
-                textposition="top center",
-                name=f"Centroide {partition}",
-                showlegend=True,
-                hovertemplate="<b>%{text}</b><br>centroide<extra></extra>",
-            )
-        )
-
-    # Si une police a ete uploadee, projeter ses embeddings dans le meme espace 2D
-    if "uploaded_embeddings" in st.session_state:
-        emb = st.session_state["uploaded_embeddings"]
-        coords = viz["pca2"].transform(emb)
-        font_name = st.session_state.get("uploaded_font_name", "uploaded")
-        fig.add_trace(
-            go.Scatter(
-                x=coords[:, 0],
-                y=coords[:, 1],
-                mode="markers",
-                marker=dict(symbol="cross", size=14, color="red", line=dict(color="black", width=1)),
-                name=f"Upload : {font_name}",
-            )
-        )
-
-    fig.update_layout(height=620, legend=dict(orientation="v", y=1.0))
-    st.plotly_chart(fig, width="stretch")
-    st.caption(
-        "Chaque point = 1 glyphe. Cercles = polices in-D (connues), croix = polices OOD. "
-        "Les marqueurs blancs = centroides par police. Si tu uploades une police, ses 52 glyphes "
-        "apparaissent en rouge."
-    )
-
-
-# ----------------------------- Streamlit entry point -----------------------------
-
-
-def build_app() -> None:
-    """Render the Streamlit application (entry point called by scripts/main.py)."""
-    st.set_page_config(page_title="Font Similarity POC", layout="wide")
-    st.title("Font Similarity POC")
+def render_hero() -> None:
     st.markdown(
-        "**Outil de comparaison de polices de caracteres** base sur du Deep Learning. "
-        "Charge un fichier `.ttf` / `.otf` pour decouvrir si la police est connue de la base "
-        "(Roboto, Inter, IBM Plex...) ou si elle est inconnue, et voir ses 3 polices les plus "
-        "ressemblantes."
+        """
+        <div class="hero">
+            <h1>Font Similarity POC</h1>
+            <p>Identifie une police inconnue et trouve les polices de notre base qui lui ressemblent le plus.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
-    # --- Sidebar ---
+
+def render_demo_hero() -> None:
+    st.markdown(
+        """
+        <div class="hero-animated">
+            <div class="hero-blob hero-blob-1"></div>
+            <div class="hero-blob hero-blob-2"></div>
+            <div class="hero-blob hero-blob-3"></div>
+            <svg class="hero-network" viewBox="0 0 800 240" preserveAspectRatio="xMidYMid slice">
+                <g class="edges">
+                    <line class="edge" x1="60" y1="50" x2="180" y2="120"/>
+                    <line class="edge" x1="60" y1="50" x2="200" y2="40"/>
+                    <line class="edge" x1="180" y1="120" x2="320" y2="80"/>
+                    <line class="edge" x1="180" y1="120" x2="300" y2="180"/>
+                    <line class="edge" x1="200" y1="40" x2="320" y2="80"/>
+                    <line class="edge" x1="320" y1="80" x2="460" y2="50"/>
+                    <line class="edge" x1="320" y1="80" x2="460" y2="150"/>
+                    <line class="edge" x1="300" y1="180" x2="460" y2="150"/>
+                    <line class="edge" x1="300" y1="180" x2="420" y2="220"/>
+                    <line class="edge" x1="460" y1="50" x2="600" y2="100"/>
+                    <line class="edge" x1="460" y1="150" x2="600" y2="100"/>
+                    <line class="edge" x1="460" y1="150" x2="620" y2="200"/>
+                    <line class="edge" x1="420" y1="220" x2="620" y2="200"/>
+                    <line class="edge" x1="600" y1="100" x2="740" y2="60"/>
+                    <line class="edge" x1="600" y1="100" x2="740" y2="160"/>
+                    <line class="edge" x1="620" y1="200" x2="740" y2="160"/>
+                </g>
+                <g class="nodes">
+                    <circle class="node pulse"   cx="60"  cy="50"  r="4"/>
+                    <circle class="node"         cx="180" cy="120" r="4"/>
+                    <circle class="node pulse-2" cx="200" cy="40"  r="4"/>
+                    <circle class="node pulse-3" cx="320" cy="80"  r="4"/>
+                    <circle class="node"         cx="300" cy="180" r="4"/>
+                    <circle class="node pulse"   cx="460" cy="50"  r="4"/>
+                    <circle class="node pulse-2" cx="460" cy="150" r="4"/>
+                    <circle class="node"         cx="420" cy="220" r="4"/>
+                    <circle class="node pulse-3" cx="600" cy="100" r="4"/>
+                    <circle class="node"         cx="620" cy="200" r="4"/>
+                    <circle class="node pulse"   cx="740" cy="60"  r="4"/>
+                    <circle class="node pulse-2" cx="740" cy="160" r="4"/>
+                </g>
+            </svg>
+            <h2>Quelle est cette police ?</h2>
+            <p>Charge un fichier <strong>.ttf</strong> ou <strong>.otf</strong>, et l'app te dit en un clin d'oeil si elle est connue de la base et quelles polices lui ressemblent le plus.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_sidebar() -> tuple[str, float]:
     st.sidebar.header("Parametres")
     model_keys = list(MODELS.keys())
     model_key = st.sidebar.selectbox(
         "Modele",
         model_keys,
         format_func=lambda k: MODELS[k]["name"],
-        help="ResNet18 fine-tune sur les polices in-D vs baseline ImageNet sans fine-tuning.",
+        help="ResNet18 fine-tune vs baseline ImageNet sans fine-tuning.",
     )
 
     classifier = load_classifier(model_key)
@@ -322,30 +428,593 @@ def build_app() -> None:
         max_value=1.0,
         value=default_threshold,
         step=0.01,
-        help=(
-            "En dessous du seuil, la police est classee 'Inconnu'. "
-            f"Valeur calibree par Youden's J : {default_threshold:.3f}."
-        ),
+        help=f"Seuil calibre par Youden's J : {default_threshold:.3f}.",
     )
 
     if abs(threshold - default_threshold) > 1e-6:
-        st.sidebar.caption(f"Seuil par defaut (Youden) : {default_threshold:.3f}")
+        st.sidebar.caption(f"Defaut Youden : {default_threshold:.3f}")
 
-    with st.sidebar.expander("Details du modele selectionne"):
+    with st.sidebar.expander("Details du modele"):
         st.write(MODELS[model_key]["description"])
-        st.write(f"**Polices in-D** : {len(classifier.reference_labels)}")
+        st.write(f"Polices in-D : **{len(classifier.reference_labels)}**")
         if classifier.pca is not None:
             st.write(
-                f"**PCA** : {classifier.pca.n_components_} dim "
+                f"PCA : **{classifier.pca.n_components_} dim** "
                 f"({classifier.pca.explained_variance_ratio_.sum():.1%} variance)"
             )
 
-    # --- Sections principales ---
-    section_metrics()
+    return model_key, threshold
+
+
+# ----------------------------- Tab 1 : Demo -----------------------------
+
+
+def render_metrics_overview() -> None:
+    st.subheader("Evaluation comparative des modeles")
+    if not MODEL_METRICS_FILE.exists():
+        st.info("Lance `python scripts/main.py` pour generer les metriques.")
+        return
+
+    df = pd.read_csv(MODEL_METRICS_FILE)
+    cols = st.columns(len(df))
+    for col, (_, row) in zip(cols, df.iterrows()):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"**{row['model_name']}**")
+                m1, m2 = st.columns(2)
+                m1.metric("Top-1 in-D", f"{row['top1_accuracy_inD']:.1%}")
+                m2.metric("AUROC OOD", f"{row['auroc_ood']:.3f}")
+                m3, m4 = st.columns(2)
+                m3.metric("Top-3 in-D", f"{row['top3_accuracy_inD']:.1%}")
+                m4.metric("Unknown recall", f"{row['unknown_recall']:.1%}")
+
+
+def render_demo(model_key: str, threshold: float) -> None:
+    st.subheader("Analyse d'une police uploadee")
+
+    uploaded = st.file_uploader(
+        "Depose un fichier .ttf ou .otf",
+        type=["ttf", "otf"],
+        help="L'app rend les 52 glyphes (a-z + A-Z) et calcule leur ressemblance aux polices de la base.",
+    )
+
+    if uploaded is None:
+        st.info("Aucun fichier charge. Tu peux tester avec n'importe quelle police de `data/raw/`.")
+        return
+
+    classifier = load_classifier(model_key)
+
+    with st.spinner("Rendu des 52 glyphes + inference..."):
+        images, chars_ok = render_uploaded_font(uploaded.getvalue())
+        if not images:
+            st.error("Aucun glyphe n'a pu etre rendu.")
+            return
+        batch = images_to_batch_tensor(images)
+        raw = classifier.predict(batch)
+
+    softmax = raw["softmax_distribution"]
+    max_sim = raw["max_similarity"]
+
+    mean_softmax = softmax.mean(axis=0)
+    mean_max_sim = float(max_sim.mean())
+    is_known_global = mean_max_sim >= threshold
+    top3_idx = np.argsort(-mean_softmax)[:3]
+    labels = classifier.reference_labels
+
+    per_glyph_known = (max_sim >= threshold).astype(int)
+    n_known = int(per_glyph_known.sum())
+
+    left, right = st.columns([1, 1.2])
+
+    with left:
+        decision_class = "decision-known" if is_known_global else "decision-unknown"
+        top_label = labels[int(top3_idx[0])] if is_known_global else "n/a"
+        st.markdown(
+            f"<div class='{decision_class}'>"
+            f"{'Police connue' if is_known_global else 'Police inconnue'}"
+            f"<br><span style='font-size:1rem;font-weight:500'>"
+            f"{'Ressemble le plus a : ' + top_label if is_known_global else 'Aucune police de la base ne ressemble suffisamment'}"
+            f"</span></div>",
+            unsafe_allow_html=True,
+        )
+        st.markdown("")
+        with st.container(border=True):
+            c1, c2 = st.columns(2)
+            c1.metric("Similarite moyenne", f"{mean_max_sim:.3f}",
+                      delta=f"{mean_max_sim - threshold:+.3f} vs seuil")
+            c2.metric("Glyphes 'Connu'", f"{n_known}/{len(images)}")
+
+    with right:
+        st.markdown("**Top-3 polices les plus proches**")
+        top_df = pd.DataFrame(
+            {
+                "Police": [labels[i] for i in top3_idx],
+                "Score": [float(mean_softmax[i]) for i in top3_idx],
+            }
+        )
+        fig_top = px.bar(
+            top_df,
+            x="Score",
+            y="Police",
+            orientation="h",
+            text=top_df["Score"].map(lambda v: f"{v:.1%}"),
+            color_discrete_sequence=[PRIMARY],
+        )
+        fig_top.update_traces(textposition="outside")
+        fig_top.update_layout(
+            yaxis=dict(autorange="reversed"),
+            height=260,
+            **PLOTLY_LAYOUT,
+        )
+        st.plotly_chart(fig_top, width="stretch")
+
+    with st.expander("Apercu des glyphes rendus"):
+        preview_chars = ["a", "e", "g", "n", "A", "M", "R", "S"]
+        preview = [(c, images[chars_ok.index(c)]) for c in preview_chars if c in chars_ok]
+        cols = st.columns(len(preview))
+        for col, (c, img) in zip(cols, preview):
+            col.image(Image.fromarray(img), caption=c, width=80)
+
+    st.session_state["uploaded_embeddings"] = classifier.extract_embeddings(batch)
+    st.session_state["uploaded_font_name"] = uploaded.name
+
+
+def render_pca_viz(model_key: str) -> None:
+    st.subheader("Espace 2D des polices (PCA)")
+    viz = compute_visualization_data(model_key)
+    points = viz["points"]
+
+    fig = px.scatter(
+        points,
+        x="x",
+        y="y",
+        color="partition",
+        hover_data=["char", "font_slug", "font_file"],
+        color_discrete_map={"in_d": PRIMARY, "ood": ACCENT_BLUE},
+        opacity=0.55,
+    )
+    fig.update_traces(marker=dict(size=7))
+
+    centroids = viz["centroids"]
+    for partition, sym, color in [("in_d", "diamond", PRIMARY), ("ood", "star", ACCENT_BLUE)]:
+        sub = centroids[centroids["partition"] == partition]
+        fig.add_trace(
+            go.Scatter(
+                x=sub["x"],
+                y=sub["y"],
+                mode="markers+text",
+                marker=dict(symbol=sym, size=16, color="white", line=dict(color=color, width=2)),
+                text=sub["font_slug"],
+                textposition="top center",
+                textfont=dict(size=10, color=TEXT_DARK),
+                name=f"Centroides {partition}",
+                hovertemplate="<b>%{text}</b><br>%{customdata}<extra></extra>",
+                customdata=[partition] * len(sub),
+            )
+        )
+
+    if "uploaded_embeddings" in st.session_state:
+        emb = st.session_state["uploaded_embeddings"]
+        coords = viz["pca2"].transform(emb)
+        font_name = st.session_state.get("uploaded_font_name", "uploaded")
+        fig.add_trace(
+            go.Scatter(
+                x=coords[:, 0],
+                y=coords[:, 1],
+                mode="markers",
+                marker=dict(symbol="cross", size=14, color=COLOR_UPLOAD,
+                            line=dict(color="white", width=1.5)),
+                name=f"Upload : {font_name}",
+            )
+        )
+
+    fig.update_layout(height=560, legend=dict(orientation="h", y=-0.1),
+                      xaxis_title="PC1", yaxis_title="PC2", **PLOTLY_LAYOUT)
+    st.plotly_chart(fig, width="stretch")
+    st.caption(
+        "Chaque point = 1 glyphe. **Orange** = polices in-D (connues), **bleu** = polices OOD. "
+        "Les centroides indiquent la position moyenne de chaque police. "
+        "Une police uploadee apparait en **violet**."
+    )
+
+
+def render_tab_demo(model_key: str, threshold: float) -> None:
+    render_demo_hero()
+    render_demo(model_key, threshold)
+
+
+def render_tab_comparison(model_key: str) -> None:
+    st.markdown(
+        f"<h2 style='color:{TEXT_DARK};margin-top:0.5rem'>Comparaison des modeles</h2>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<p style='color:{TEXT_MUTED};margin-bottom:1.5rem'>"
+        "Cette page rassemble les <strong>chiffres techniques</strong> derriere la POC : "
+        "metriques d'evaluation des deux modeles (fine-tune vs baseline) et visualisation 2D "
+        "des polices dans l'espace latent du modele selectionne."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+    render_metrics_overview()
     st.divider()
-    section_demo(model_key, threshold)
-    st.divider()
-    section_pca_visualization(model_key)
+    render_pca_viz(model_key)
+
+
+# ----------------------------- Tab 2 : Methodologie -----------------------------
+
+
+METHODOLOGY_STEPS = [
+    {
+        "num": "1",
+        "title": "Cadrage du probleme",
+        "summary": "Similarity learning + detection out-of-distribution sur des glyphes individuels.",
+        "details": (
+            "Au lieu de simplement classifier les polices, on a choisi un cadrage **similarity learning** "
+            "(top-k polices ressemblantes) couple a une detection **out-of-distribution (OOD)** : "
+            "le modele doit savoir dire 'Inconnu' si la police uploadee ne fait pas partie de la base. "
+            "\n\n**Granularite** : chaque glyphe individuel (52 caracteres a-z + A-Z par police). "
+            "**Split** : au niveau police, pas glyphe. 16 polices in-D, 6 OOD (seed=42)."
+        ),
+    },
+    {
+        "num": "2",
+        "title": "Generation du dataset",
+        "summary": "Rendu de 1144 images 50x50 a partir de 22 fichiers .ttf/.otf via freetype-py.",
+        "details": (
+            "**Pipeline** : pour chaque police × 52 caracteres, on rend une image 50x50 en niveaux de gris "
+            "(fond noir, glyphe blanc) avec **freetype-py** pour un rendu vectoriel precis. "
+            "\n\n**Auto-fit** : chaque glyphe est rendu en haute resolution (200pt) puis downsample "
+            "en Lanczos pour remplir la fenetre 50x50 avec une marge de 2 pixels. "
+            "Cela garantit que les caracteres etroits (`i`, `l`) et larges (`M`, `W`) occupent "
+            "l'image de maniere comparable."
+            "\n\n**Decisions** : 2 polices PERSONAL USE filtrees pour des raisons de licence."
+        ),
+    },
+    {
+        "num": "3",
+        "title": "Modele ResNet18 fine-tune",
+        "summary": "Transfer learning depuis ImageNet, gel des couches basses, fine-tune des couches profondes.",
+        "details": (
+            "**Architecture** : ResNet18 pre-entraine sur ImageNet. "
+            "**Gel** : `conv1`, `bn1`, `layer1`, `layer2` (features bas-niveau universelles). "
+            "**Fine-tune** : `layer3`, `layer4`, `fc` (adaptation aux glyphes). "
+            "**Adaptation input** : upscale 50x50 -> 224x224 + duplication 1ch -> 3ch + normalisation ImageNet."
+            "\n\n**Tache d'entrainement** : classification des 16 polices in-D avec CrossEntropyLoss. "
+            "L'embedding utilise pour la similarity est extrait avant la `fc` (vecteur 512-dim)."
+        ),
+    },
+    {
+        "num": "4",
+        "title": "Ameliorations cles",
+        "summary": "Data augmentation, PCA 64-dim, calibration du seuil OOD par Youden's J.",
+        "details": (
+            "**Data augmentation** : translation ±5%, scale 95-105%, blur leger, jitter brightness. "
+            "Pas de rotation/flip (un `b` rotated devient un `p`, un `b` flip devient un `d`)."
+            "\n\n**PCA** : reduction 512 -> 64 dim, capture ~92% de la variance, debruite l'embedding."
+            "\n\n**Seuil OOD** : calibre via **Youden's J** (max TPR - FPR) sur l'ensemble du dataset. "
+            "Resultat : seuil 0.81 pour le fine-tune, 0.66 pour le baseline."
+            "\n\n**Baseline** : ResNet18 ImageNet brut (sans fine-tune) pour mesurer l'apport reel "
+            "du fine-tuning. Difference : +52 points en top1_inD."
+        ),
+    },
+    {
+        "num": "5",
+        "title": "Application Streamlit",
+        "summary": "Interface interactive : upload, slider seuil, top-3, visualisation 2D PCA.",
+        "details": (
+            "Sur cette page : "
+            "**(1)** charge un fichier .ttf/.otf, rend les 52 glyphes a la volee, fait l'inference. "
+            "**(2)** Le slider seuil OOD permet de jouer en live avec le trade-off "
+            "`Connu` vs `Inconnu`. "
+            "**(3)** La visualisation PCA 2D montre la separation des polices dans l'espace latent, "
+            "avec la police uploadee projetee en violet."
+        ),
+    },
+]
+
+
+def render_tab_methodology() -> None:
+    st.markdown(
+        f"<h2 style='color:{TEXT_DARK};margin-top:0.5rem'>Methodologie du projet</h2>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<p style='color:{TEXT_MUTED};margin-bottom:2rem'>"
+        "5 phases successives, du cadrage au livrable POC interactif. "
+        "Chaque etape a fait l'objet de choix techniques motives, depliables ci-dessous."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    for step in METHODOLOGY_STEPS:
+        col_num, col_content = st.columns([1, 12])
+        with col_num:
+            st.markdown(
+                f"<div style='background:{PRIMARY};color:white;width:48px;height:48px;"
+                f"border-radius:50%;display:flex;align-items:center;justify-content:center;"
+                f"font-size:1.4rem;font-weight:700;'>{step['num']}</div>",
+                unsafe_allow_html=True,
+            )
+        with col_content:
+            st.markdown(
+                f"<div class='step-card'>"
+                f"<h3>{step['title']}</h3>"
+                f"<p>{step['summary']}</p>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+            with st.expander("Voir les details techniques"):
+                st.markdown(step["details"])
+
+
+# ----------------------------- Tab 3 : Sous le capot (schema mathematique) -----------------------------
+
+
+def pipeline_step_by_step(classifier, pil_image: Image.Image) -> dict:
+    """Reproduit le pipeline d'inference en exposant les sorties intermediaires."""
+    transform = build_eval_transform()
+    x = transform(pil_image).unsqueeze(0)
+
+    with torch.no_grad():
+        emb_512 = extract_embedding(classifier.resnet, x).cpu().numpy()[0]
+
+    if classifier.pca is not None:
+        emb_pca = classifier.pca.transform(emb_512[None, :])[0]
+    else:
+        emb_pca = emb_512
+
+    norm = np.linalg.norm(emb_pca)
+    emb_norm = emb_pca / (norm if norm > 0 else 1.0)
+
+    sim = emb_norm @ classifier.reference_embeddings.T
+
+    logits = classifier.temperature * sim
+    logits = logits - logits.max()
+    softmax = np.exp(logits) / np.exp(logits).sum()
+
+    return {
+        "input_image": pil_image,
+        "emb_512": emb_512,
+        "emb_pca": emb_pca,
+        "emb_norm": emb_norm,
+        "similarities": sim,
+        "softmax": softmax,
+    }
+
+
+def render_tab_math() -> None:
+    st.markdown(
+        f"<h2 style='color:{TEXT_DARK};margin-top:0.5rem'>Sous le capot : le pipeline mathematique</h2>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<p style='color:{TEXT_MUTED};margin-bottom:1.5rem'>"
+        "Decomposition du calcul fait par le modele sur **un glyphe d'exemple**. "
+        "Selectionne une police et un caractere a gauche pour explorer le pipeline."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    # Selection du glyphe
+    dataset = GlyphDataset(partition="all", augment=False)
+    available_fonts = sorted(dataset.df["font_slug"].unique())
+    classifier = load_classifier(list(MODELS.keys())[0])
+    labels = classifier.reference_labels
+
+    col_sel1, col_sel2, _ = st.columns([1, 1, 2])
+    with col_sel1:
+        sel_font = st.selectbox("Police", available_fonts,
+                                index=available_fonts.index("roboto_regular") if "roboto_regular" in available_fonts else 0)
+    with col_sel2:
+        chars_for_font = sorted(dataset.df[dataset.df["font_slug"] == sel_font]["char"].unique())
+        sel_char = st.selectbox("Caractere", chars_for_font, index=chars_for_font.index("a") if "a" in chars_for_font else 0)
+
+    # Charger l'image
+    row = dataset.df[(dataset.df["font_slug"] == sel_font) & (dataset.df["char"] == sel_char)].iloc[0]
+    image_path = PROJECT_ROOT / row["image_path"]
+    pil_image = Image.open(image_path).convert("L")
+
+    # Pipeline
+    result = pipeline_step_by_step(classifier, pil_image)
+
+    # --- Etape 1 : image originale ---
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>1. Image d'entree (50x50, niveaux de gris)</h4>"
+        f"<div class='desc'>Glyphe rendu par freetype-py. Fond noir, glyphe blanc. "
+        f"Police : <strong>{sel_font}</strong>, caractere : <strong>{sel_char}</strong>.</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    col_img1, col_img2 = st.columns([1, 3])
+    with col_img1:
+        st.image(pil_image, width=200, caption="50x50 (entree)")
+    with col_img2:
+        st.markdown(
+            "<div style='padding-top:1rem;color:#6B7280'>"
+            "L'image est un tableau numpy <code>(50, 50)</code> de valeurs <code>uint8</code> entre 0 (noir) et 255 (blanc)."
+            "</div>",
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("<div class='arrow'>↓</div>", unsafe_allow_html=True)
+
+    # --- Etape 2 : preprocess ---
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>2. Preprocess pour ResNet18</h4>"
+        f"<div class='desc'>Grayscale -> 3 canaux (duplication), Resize 50x50 -> 224x224 (bilineaire), "
+        f"normalisation ImageNet (mean/std).</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown("<div class='arrow'>↓</div>", unsafe_allow_html=True)
+
+    # --- Etape 3 : embedding ResNet 512-dim ---
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>3. ResNet18 -> embedding 512-dim</h4>"
+        f"<div class='desc'>Forward jusqu'a l'<code>avgpool</code> (avant la couche <code>fc</code>). "
+        f"Sortie : vecteur dense de 512 nombres flottants.</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    fig_512 = go.Figure()
+    fig_512.add_trace(go.Bar(y=result["emb_512"], marker_color=PRIMARY, opacity=0.8))
+    fig_512.update_layout(
+        height=180,
+        title=f"Embedding 512-dim (min={result['emb_512'].min():.2f}, max={result['emb_512'].max():.2f})",
+        xaxis_title="Dimension",
+        yaxis_title="Activation",
+        **PLOTLY_LAYOUT,
+    )
+    st.plotly_chart(fig_512, width="stretch")
+
+    st.markdown("<div class='arrow'>↓</div>", unsafe_allow_html=True)
+
+    # --- Etape 4 : PCA 64-dim ---
+    pca_n = classifier.pca.n_components_ if classifier.pca is not None else len(result["emb_pca"])
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>4. Projection PCA -> {pca_n}-dim</h4>"
+        f"<div class='desc'>Reduction de dimension lineaire pre-entrainee sur les embeddings in-D. "
+        f"Capture la variance la plus informative et debruite le signal.</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    fig_pca = go.Figure()
+    fig_pca.add_trace(go.Bar(y=result["emb_pca"], marker_color=ACCENT_BLUE, opacity=0.85))
+    fig_pca.update_layout(
+        height=200,
+        title=f"Embedding {pca_n}-dim (avant L2-normalisation)",
+        xaxis_title="Composante",
+        yaxis_title="Valeur",
+        **PLOTLY_LAYOUT,
+    )
+    st.plotly_chart(fig_pca, width="stretch")
+
+    st.markdown("<div class='arrow'>↓</div>", unsafe_allow_html=True)
+
+    # --- Etape 5 : L2 normalize ---
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>5. L2 normalisation</h4>"
+        f"<div class='desc'>On divise le vecteur par sa norme L2 -> norme finale = 1.0. "
+        f"Avec des vecteurs unitaires, le <strong>produit scalaire equivaut a la similarite cosinus</strong>.</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    st.latex(r"\hat{e} = \frac{e}{\|e\|_2}")
+    st.markdown(
+        f"<div style='color:{TEXT_MUTED};font-size:0.9rem'>"
+        f"Norme avant : <strong>{np.linalg.norm(result['emb_pca']):.4f}</strong>, "
+        f"norme apres : <strong>{np.linalg.norm(result['emb_norm']):.4f}</strong>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("<div class='arrow'>↓</div>", unsafe_allow_html=True)
+
+    # --- Etape 6 : Cosine similarity ---
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>6. Cosine similarity vs les 16 polices in-D</h4>"
+        f"<div class='desc'>Produit scalaire entre l'embedding du glyphe et chaque embedding de reference. "
+        f"Resultat dans [-1, 1] : 1 = identique, 0 = orthogonal, -1 = oppose.</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    st.latex(r"\text{sim}_i = \hat{e} \cdot \hat{r}_i")
+    sim_df = pd.DataFrame({"Police": labels, "Similarite": result["similarities"]})
+    sim_df = sim_df.sort_values("Similarite", ascending=True)
+    fig_sim = px.bar(
+        sim_df,
+        x="Similarite",
+        y="Police",
+        orientation="h",
+        color="Similarite",
+        color_continuous_scale=[[0, ACCENT_BLUE], [1, PRIMARY]],
+    )
+    fig_sim.update_layout(height=480, coloraxis_showscale=False, **PLOTLY_LAYOUT)
+    st.plotly_chart(fig_sim, width="stretch")
+
+    st.markdown("<div class='arrow'>↓</div>", unsafe_allow_html=True)
+
+    # --- Etape 7 : Softmax ---
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>7. Softmax temperature -> distribution de probabilites</h4>"
+        f"<div class='desc'>Conversion des similarites en distribution de probabilites (somme = 1). "
+        f"La temperature controle la nettete : plus elle est elevee, plus la distribution est piquee.</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    st.latex(r"p_i = \frac{\exp(\tau \cdot \text{sim}_i)}{\sum_j \exp(\tau \cdot \text{sim}_j)}")
+    soft_df = pd.DataFrame({"Police": labels, "Probabilite": result["softmax"]})
+    soft_df = soft_df.sort_values("Probabilite", ascending=True)
+    fig_soft = px.bar(
+        soft_df,
+        x="Probabilite",
+        y="Police",
+        orientation="h",
+        color_discrete_sequence=[PRIMARY],
+    )
+    fig_soft.update_traces(text=soft_df["Probabilite"].map(lambda v: f"{v:.1%}"), textposition="outside")
+    fig_soft.update_layout(height=480, **PLOTLY_LAYOUT)
+    st.plotly_chart(fig_soft, width="stretch")
+
+    st.markdown("<div class='arrow'>↓</div>", unsafe_allow_html=True)
+
+    # --- Etape 8 : decision ---
+    max_sim_value = float(result["similarities"].max())
+    argmax_idx = int(result["similarities"].argmax())
+    is_known = max_sim_value >= classifier.threshold
+    decision_text = (
+        f"<span style='color:{COLOR_KNOWN}'><strong>Connu</strong> -> {labels[argmax_idx]}</span>"
+        if is_known else
+        f"<span style='color:{COLOR_UNKNOWN}'><strong>Inconnu</strong></span>"
+    )
+    st.markdown(
+        f"<div class='pipeline-step'>"
+        f"<h4>8. Decision finale</h4>"
+        f"<div class='desc'>Si <code>max(sim) ≥ seuil</code>, on retourne la police argmax. Sinon, 'Inconnu'.</div>"
+        f"<div style='font-size:1.1rem;margin-top:0.5rem'>"
+        f"max(sim) = <strong>{max_sim_value:.4f}</strong> vs seuil <strong>{classifier.threshold:.4f}</strong> &rarr; {decision_text}"
+        f"</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
+# ----------------------------- Streamlit entry point -----------------------------
+
+
+def build_app() -> None:
+    st.set_page_config(
+        page_title="Font Similarity POC",
+        layout="wide",
+    )
+    inject_custom_css()
+    render_hero()
+
+    model_key, threshold = render_sidebar()
+
+    tab_demo, tab_compare, tab_methodo, tab_math = st.tabs(
+        ["Demo", "Comparaison modeles", "Methodologie", "Sous le capot"]
+    )
+
+    with tab_demo:
+        render_tab_demo(model_key, threshold)
+
+    with tab_compare:
+        render_tab_comparison(model_key)
+
+    with tab_methodo:
+        render_tab_methodology()
+
+    with tab_math:
+        render_tab_math()
 
 
 if __name__ == "__main__":
