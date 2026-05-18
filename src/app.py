@@ -469,6 +469,69 @@ def render_metrics_overview() -> None:
                 m4.metric("Unknown recall", f"{row['unknown_recall']:.1%}")
 
 
+def render_confidence_gauge(
+    mean_max_sim: float, threshold: float, is_known: bool, top_label: str
+) -> None:
+    """Gauge Plotly 0-100% : zone rouge sous le seuil, zone verte au-dessus, marqueur orange sur le seuil."""
+    value_pct = float(mean_max_sim) * 100
+    threshold_pct = float(threshold) * 100
+    bar_color = COLOR_KNOWN if is_known else COLOR_UNKNOWN
+
+    fig = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=value_pct,
+            number={"suffix": " %", "font": {"size": 36, "color": TEXT_DARK}},
+            gauge={
+                "axis": {
+                    "range": [0, 100],
+                    "tickwidth": 1,
+                    "tickcolor": TEXT_DARK,
+                    "tickfont": {"color": TEXT_DARK, "size": 11},
+                },
+                "bar": {"color": bar_color, "thickness": 0.28},
+                "bgcolor": "rgba(255,255,255,0.5)",
+                "borderwidth": 2,
+                "bordercolor": "#E5E7EB",
+                "steps": [
+                    {"range": [0, threshold_pct], "color": "#FEE2E2"},
+                    {"range": [threshold_pct, 100], "color": "#D1FAE5"},
+                ],
+                "threshold": {
+                    "line": {"color": PRIMARY, "width": 4},
+                    "thickness": 0.85,
+                    "value": threshold_pct,
+                },
+            },
+            domain={"x": [0, 1], "y": [0, 1]},
+        )
+    )
+    fig.update_layout(
+        height=230,
+        margin=dict(l=20, r=20, t=30, b=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font={"family": "sans serif", "color": TEXT_DARK},
+    )
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+    status_color = COLOR_KNOWN if is_known else COLOR_UNKNOWN
+    status_text = "Police connue" if is_known else "Police inconnue"
+    detail = (
+        f"Ressemble le plus a <strong>{top_label}</strong>"
+        if is_known
+        else "Aucune police de la base ne ressemble suffisamment"
+    )
+    st.markdown(
+        f"<div style='text-align:center;padding:0.85rem 1rem;background:rgba(255,255,255,0.97);"
+        f"border-radius:10px;border-left:4px solid {status_color};"
+        f"box-shadow:0 4px 14px rgba(0,0,0,0.08);margin:-0.5rem 0 1rem 0'>"
+        f"<div style='font-size:1.3rem;font-weight:700;color:{status_color}'>{status_text}</div>"
+        f"<div style='font-size:0.95rem;color:{TEXT_MUTED};margin-top:0.25rem'>{detail}</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def render_demo(model_key: str, threshold: float) -> None:
     st.subheader("Analyse d'une police uploadee")
 
@@ -507,21 +570,15 @@ def render_demo(model_key: str, threshold: float) -> None:
     left, right = st.columns([1, 1.2])
 
     with left:
-        decision_class = "decision-known" if is_known_global else "decision-unknown"
         top_label = labels[int(top3_idx[0])] if is_known_global else "n/a"
-        st.markdown(
-            f"<div class='{decision_class}'>"
-            f"{'Police connue' if is_known_global else 'Police inconnue'}"
-            f"<br><span style='font-size:1rem;font-weight:500'>"
-            f"{'Ressemble le plus a : ' + top_label if is_known_global else 'Aucune police de la base ne ressemble suffisamment'}"
-            f"</span></div>",
-            unsafe_allow_html=True,
-        )
-        st.markdown("")
+        render_confidence_gauge(mean_max_sim, threshold, is_known_global, top_label)
         with st.container(border=True):
             c1, c2 = st.columns(2)
-            c1.metric("Similarite moyenne", f"{mean_max_sim:.3f}",
-                      delta=f"{mean_max_sim - threshold:+.3f} vs seuil")
+            c1.metric(
+                "Similarite moyenne",
+                f"{mean_max_sim:.3f}",
+                delta=f"{mean_max_sim - threshold:+.3f} vs seuil",
+            )
             c2.metric("Glyphes 'Connu'", f"{n_known}/{len(images)}")
 
     with right:
