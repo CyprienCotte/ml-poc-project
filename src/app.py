@@ -293,24 +293,34 @@ def load_classifier(model_key: str):
     return load_model(MODELS[model_key]["path"])
 
 
-@st.cache_data(show_spinner="Calcul des embeddings pour la viz 2D...")
+@st.cache_data(show_spinner="Calcul des embeddings pour la viz 3D...")
 def compute_visualization_data(model_key: str) -> dict:
     classifier = load_classifier(model_key)
     dataset = GlyphDataset(partition="all", augment=False)
     embeddings = classifier.extract_embeddings(dataset)
 
-    pca2 = PCA(n_components=2, random_state=42)
-    coords_2d = pca2.fit_transform(embeddings)
+    pca_viz = PCA(n_components=3, random_state=42)
+    coords_3d = pca_viz.fit_transform(embeddings)
 
     df = dataset.df.copy().reset_index(drop=True)
-    df["x"] = coords_2d[:, 0]
-    df["y"] = coords_2d[:, 1]
+    df["x"] = coords_3d[:, 0]
+    df["y"] = coords_3d[:, 1]
+    df["z"] = coords_3d[:, 2]
 
     centroids = (
-        df.groupby(["font_slug", "partition"]).agg(x=("x", "mean"), y=("y", "mean")).reset_index()
+        df.groupby(["font_slug", "partition"])
+        .agg(x=("x", "mean"), y=("y", "mean"), z=("z", "mean"))
+        .reset_index()
     )
 
-    return {"points": df, "centroids": centroids, "pca2": pca2}
+    explained = pca_viz.explained_variance_ratio_
+
+    return {
+        "points": df,
+        "centroids": centroids,
+        "pca_viz": pca_viz,
+        "explained_variance": explained,
+    }
 
 
 # ----------------------------- Helpers : rendering glyphs from upload -----------------------------
@@ -687,61 +697,98 @@ def render_glyph_comparison(
 
 
 def render_pca_viz(model_key: str) -> None:
-    st.subheader("Espace 2D des polices (PCA)")
+    st.subheader("Espace 3D des polices (PCA)")
     viz = compute_visualization_data(model_key)
     points = viz["points"]
+    explained = viz["explained_variance"]
 
-    fig = px.scatter(
+    fig = px.scatter_3d(
         points,
         x="x",
         y="y",
+        z="z",
         color="partition",
         hover_data=["char", "font_slug", "font_file"],
         color_discrete_map={"in_d": PRIMARY, "ood": ACCENT_BLUE},
-        opacity=0.55,
+        opacity=0.6,
     )
-    fig.update_traces(marker=dict(size=7))
+    fig.update_traces(marker=dict(size=3.5))
 
     centroids = viz["centroids"]
-    for partition, sym, color in [("in_d", "diamond", PRIMARY), ("ood", "star", ACCENT_BLUE)]:
+    for partition, sym, color in [("in_d", "diamond", PRIMARY), ("ood", "diamond-open", ACCENT_BLUE)]:
         sub = centroids[centroids["partition"] == partition]
         fig.add_trace(
-            go.Scatter(
+            go.Scatter3d(
                 x=sub["x"],
                 y=sub["y"],
+                z=sub["z"],
                 mode="markers+text",
-                marker=dict(symbol=sym, size=16, color="white", line=dict(color=color, width=2)),
+                marker=dict(symbol=sym, size=6, color=color,
+                            line=dict(color="white", width=1.5)),
                 text=sub["font_slug"],
                 textposition="top center",
-                textfont=dict(size=10, color=TEXT_DARK),
+                textfont=dict(size=11, color=TEXT_DARK),
                 name=f"Centroides {partition}",
-                hovertemplate="<b>%{text}</b><br>%{customdata}<extra></extra>",
-                customdata=[partition] * len(sub),
+                hovertemplate="<b>%{text}</b><extra></extra>",
             )
         )
 
     if "uploaded_embeddings" in st.session_state:
         emb = st.session_state["uploaded_embeddings"]
-        coords = viz["pca2"].transform(emb)
+        coords = viz["pca_viz"].transform(emb)
         font_name = st.session_state.get("uploaded_font_name", "uploaded")
         fig.add_trace(
-            go.Scatter(
+            go.Scatter3d(
                 x=coords[:, 0],
                 y=coords[:, 1],
+                z=coords[:, 2],
                 mode="markers",
-                marker=dict(symbol="cross", size=14, color=COLOR_UPLOAD,
-                            line=dict(color="white", width=1.5)),
+                marker=dict(
+                    symbol="cross",
+                    size=6,
+                    color=COLOR_UPLOAD,
+                    line=dict(color="white", width=1.5),
+                ),
                 name=f"Upload : {font_name}",
             )
         )
 
-    fig.update_layout(height=560, legend=dict(orientation="h", y=-0.1),
-                      xaxis_title="PC1", yaxis_title="PC2", **PLOTLY_LAYOUT)
+    fig.update_layout(
+        height=640,
+        legend=dict(orientation="h", y=-0.05),
+        scene=dict(
+            xaxis=dict(
+                title=f"PC1 ({explained[0]:.1%})",
+                backgroundcolor="rgba(255,255,255,0.85)",
+                gridcolor="#E5E7EB",
+                zerolinecolor="#D1D5DB",
+            ),
+            yaxis=dict(
+                title=f"PC2 ({explained[1]:.1%})",
+                backgroundcolor="rgba(255,255,255,0.85)",
+                gridcolor="#E5E7EB",
+                zerolinecolor="#D1D5DB",
+            ),
+            zaxis=dict(
+                title=f"PC3 ({explained[2]:.1%})",
+                backgroundcolor="rgba(255,255,255,0.85)",
+                gridcolor="#E5E7EB",
+                zerolinecolor="#D1D5DB",
+            ),
+            camera=dict(eye=dict(x=1.6, y=1.6, z=1.0)),
+            aspectmode="cube",
+        ),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="sans serif", color=TEXT_DARK),
+        margin=dict(l=10, r=10, t=10, b=10),
+    )
     st.plotly_chart(fig, width="stretch")
     st.caption(
-        "Chaque point = 1 glyphe. **Orange** = polices in-D (connues), **bleu** = polices OOD. "
-        "Les centroides indiquent la position moyenne de chaque police. "
-        "Une police uploadee apparait en **violet**."
+        f"Variance totale capturee : **{explained.sum():.1%}**. "
+        "**Orange** = polices in-D (connues), **bleu** = polices OOD. "
+        "Les losanges indiquent la position moyenne de chaque police. "
+        "Une police uploadee apparait en **violet**. "
+        "Clique-glisse pour faire tourner le nuage, scroll pour zoomer."
     )
 
 
