@@ -100,13 +100,45 @@ Le **seuil OOD** est exposé via un slider dans Streamlit pour ajustement à la 
 
 ## 9. Lancement
 
+### Lancement complet (pipeline reproductible)
+
+Pour relancer toute la chaîne depuis un clone propre :
+
 ```bash
 pip install -r requirements.txt
-python scripts/build_dataset.py   # genere data/processed/ a partir de data/raw/
-python scripts/main.py            # evalue les modeles + lance Streamlit
+python scripts/run_pipeline.py    # enchaîne dataset + training + baseline
+python -m streamlit run src/app.py
+```
+
+Le script [scripts/run_pipeline.py](scripts/run_pipeline.py) enchaîne dans l'ordre :
+
+1. `build_dataset.py` — rend les 1144 images 50×50 dans `data/processed/`
+2. `train.py` — entraîne le ResNet18 fine-tuné (~15-25 min sur CPU)
+3. `build_baseline.py` — construit le baseline ResNet18 brut (~1 min)
+
+Par défaut, le script **skippe les étapes dont l'output existe déjà**. Pour tout regénérer :
+
+```bash
+python scripts/run_pipeline.py --force
+```
+
+### Lancement étape par étape
+
+Si tu veux lancer chaque étape manuellement :
+
+```bash
+pip install -r requirements.txt
+python scripts/build_dataset.py
+python scripts/train.py
+python scripts/build_baseline.py
+python scripts/main.py            # évalue les modèles + lance Streamlit
 ```
 
 L'app Streamlit est servie sur `http://localhost:8501`.
+
+### Note sur la reproductibilité stricte des chiffres
+
+Même avec `torch.manual_seed(42)`, les chiffres exacts (val_acc, AUROC, etc.) peuvent varier de **±1-3 points** entre deux exécutions sur des machines différentes (versions PyTorch/CUDA, ordre des opérations multi-thread, CPU vs GPU). Le pipeline est **fonctionnellement reproductible** (mêmes ordres de grandeur, même structure), pas strictement reproductible bit-pour-bit.
 
 ## 10. Note de reproductibilité — polices exclues
 
